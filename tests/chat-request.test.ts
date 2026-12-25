@@ -25,6 +25,31 @@ describe("parseChatRequest", () => {
     expect(result.ok && result.request.messages).toEqual([user("a"), user("b")])
   })
 
+  it("keeps a long conversation usable by sending only its most recent turns", () => {
+    const turns = Array.from({ length: MAX_CHAT_MESSAGES + 1 }, (_, i) =>
+      i % 2 === 0 ? user(`întrebarea ${i}`) : assistant(`răspunsul ${i}`),
+    )
+    const result = parseChatRequest({ sessionId: "s1", messages: turns })
+    if (!result.ok) throw new Error(result.error)
+
+    const { messages, question } = result.request
+    expect(question).toBe(`întrebarea ${MAX_CHAT_MESSAGES}`)
+    expect(messages.length).toBeLessThanOrEqual(MAX_CHAT_MESSAGES)
+    expect(messages[0].role).toBe("user")
+    expect(messages.at(-1)).toEqual(user(question))
+    expect(messages).toEqual(turns.slice(-messages.length))
+  })
+
+  it("shortens an oversized earlier turn instead of rejecting the request", () => {
+    const longAnswer = "ă".repeat(MAX_MESSAGE_LENGTH + 500)
+    const result = parseChatRequest({ sessionId: "s1", messages: [user("a"), assistant(longAnswer), user("b")] })
+    expect(result.ok && result.request.messages).toEqual([
+      user("a"),
+      assistant("ă".repeat(MAX_MESSAGE_LENGTH)),
+      user("b"),
+    ])
+  })
+
   it.each([
     ["no body", undefined],
     ["an array", []],
@@ -38,8 +63,7 @@ describe("parseChatRequest", () => {
     ["a missing content", { sessionId: "s", messages: [{ role: "user" }] }],
     ["an assistant message last", { sessionId: "s", messages: [user("a"), assistant("b")] }],
     ["a blank question", { sessionId: "s", messages: [user("a"), user("   ")] }],
-    ["an oversized message", { sessionId: "s", messages: [user("a".repeat(MAX_MESSAGE_LENGTH + 1))] }],
-    ["too many messages", { sessionId: "s", messages: Array(MAX_CHAT_MESSAGES + 1).fill(user("a")) }],
+    ["an oversized question", { sessionId: "s", messages: [user("a".repeat(MAX_MESSAGE_LENGTH + 1))] }],
   ])("rejects %s", (_name, body) => {
     const result = parseChatRequest(body)
     expect(result.ok).toBe(false)

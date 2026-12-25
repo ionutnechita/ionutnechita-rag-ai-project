@@ -32,9 +32,6 @@ export function parseChatRequest(body: unknown): ChatRequestResult {
   if (!Array.isArray(messages) || messages.length === 0) {
     return invalid("messages must be a non-empty array")
   }
-  if (messages.length > MAX_CHAT_MESSAGES) {
-    return invalid(`Too many messages (at most ${MAX_CHAT_MESSAGES})`)
-  }
 
   const parsed: ChatRequestMessage[] = []
   for (const message of messages) {
@@ -46,8 +43,8 @@ export function parseChatRequest(body: unknown): ChatRequestResult {
     if (role !== "user" && role !== "assistant") {
       return invalid("Message role must be 'user' or 'assistant'")
     }
-    if (typeof content !== "string" || content.length > MAX_MESSAGE_LENGTH) {
-      return invalid(`Message content must be a string of at most ${MAX_MESSAGE_LENGTH} characters`)
+    if (typeof content !== "string") {
+      return invalid("Message content must be a string")
     }
     // Empty turns (e.g. an answer that failed mid-stream) are dropped: providers reject them.
     if (content.trim().length > 0) {
@@ -59,6 +56,21 @@ export function parseChatRequest(body: unknown): ChatRequestResult {
   if (question.role !== "user" || question.content.trim().length === 0) {
     return invalid("The last message must be a non-empty user message")
   }
+  if (question.content.length > MAX_MESSAGE_LENGTH) {
+    return invalid(`The question must be at most ${MAX_MESSAGE_LENGTH} characters`)
+  }
 
-  return { ok: true, request: { sessionId, messages: parsed, question: question.content } }
+  // The client sends the whole stored conversation with every question, so
+  // the limits must not reject the history: a session that grew past them (or
+  // holds one long answer) could never be continued. Older turns are dropped
+  // and long ones shortened instead.
+  let history = parsed.slice(-MAX_CHAT_MESSAGES).map((message, index, kept) =>
+    index < kept.length - 1 && message.content.length > MAX_MESSAGE_LENGTH
+      ? { ...message, content: message.content.slice(0, MAX_MESSAGE_LENGTH) }
+      : message,
+  )
+  // A conversation starts with the user.
+  history = history.slice(history.findIndex((message) => message.role === "user"))
+
+  return { ok: true, request: { sessionId, messages: history, question: question.content } }
 }
