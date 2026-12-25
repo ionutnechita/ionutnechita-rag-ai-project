@@ -1,7 +1,13 @@
 import type { NextRequest } from "next/server"
 import { APICallError, streamText } from "ai"
 import { google } from "@ai-sdk/google"
-import { searchSimilarChunks, saveChatMessage, getChatSession, type SimilarChunk } from "@/lib/database"
+import {
+  searchSimilarChunks,
+  saveChatMessage,
+  getChatMessages,
+  getChatSession,
+  type SimilarChunk,
+} from "@/lib/database"
 import { parseChatRequest } from "@/lib/chat-request"
 import { readJsonBody } from "@/lib/http"
 import { AI_MODELS } from "@/lib/constants"
@@ -68,6 +74,14 @@ export async function POST(req: NextRequest) {
 
     console.log(`Processing chat request for session ${sessionId} (${question.length} characters)`)
 
+    // The question is stored now, not with the answer: an answer that fails
+    // or is aborted must not take the question with it. A question that is
+    // still unanswered and is sent again (a retry) is not stored twice.
+    const lastStored = getChatMessages(sessionId).at(-1)
+    if (lastStored?.role !== "user" || lastStored.content !== question) {
+      saveChatMessage({ sessionId, role: "user", content: question })
+    }
+
     // Search for relevant document chunks using Ollama embeddings
     const relevantChunks = await searchSimilarChunks(question, CONTEXT_CHUNKS)
     const context = buildContext(relevantChunks)
@@ -97,11 +111,10 @@ ${context}`
       onFinish: async (result) => {
         // The session may have been deleted while the answer was streaming.
         try {
-          saveChatMessage({ sessionId, role: "user", content: question })
           saveChatMessage({ sessionId, role: "assistant", content: result.text })
-          console.log("Chat messages saved to database")
+          console.log("Chat answer saved to database")
         } catch (error) {
-          console.error("Failed to save chat messages:", error)
+          console.error("Failed to save the chat answer:", error)
         }
       },
     })

@@ -46,14 +46,30 @@ const answering = (...deltas: string[]) => {
   return calls
 }
 
-const chat = (body: unknown) =>
+const chat = (body: unknown, signal?: AbortSignal) =>
   POST(
     new NextRequest("http://localhost/api/chat", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: typeof body === "string" ? body : JSON.stringify(body),
+      signal,
     }),
   )
+
+const failing = () => {
+  state.model = new MockLanguageModelV1({
+    doStream: async () => {
+      throw new APICallError({
+        message: "API key not valid: test-key",
+        url: "https://generativelanguage.googleapis.com/",
+        requestBodyValues: {},
+        statusCode: 400,
+      })
+    },
+  })
+}
+
+const stored = (sessionId: string) => db.getChatMessages(sessionId).map((m) => [m.role, m.content])
 
 const readStream = async (response: Response) => {
   const parser = createDataStreamParser()
@@ -175,18 +191,9 @@ describe("POST /api/chat", () => {
     expect(system.indexOf("Despre pisici")).toBeLessThan(system.indexOf("Despre câini"))
   })
 
-  it("reports a provider failure in the stream without leaking details or saving a half exchange", async () => {
+  it("reports a provider failure in the stream without leaking details and keeps the question", async () => {
     const errors = vi.spyOn(console, "error").mockImplementation(() => {})
-    state.model = new MockLanguageModelV1({
-      doStream: async () => {
-        throw new APICallError({
-          message: "API key not valid: test-key",
-          url: "https://generativelanguage.googleapis.com/",
-          requestBodyValues: {},
-          statusCode: 400,
-        })
-      },
-    })
+    failing()
     const session = db.createChatSession()
 
     const response = await chat({ sessionId: session.id, messages: [{ role: "user", content: "Salut" }] })
@@ -197,6 +204,117 @@ describe("POST /api/chat", () => {
     errors.mockRestore()
 
     await new Promise((resolve) => setTimeout(resolve, 50))
-    expect(db.getChatMessages(session.id)).toEqual([])
+    expect(stored(session.id)).toEqual([["user", "Salut"]])
+  })
+
+  it("stores the question before the model is called", async () => {
+    const session = db.createChatSession()
+    let storedAtCall: unknown
+    const calls = answering("Bună!")
+    const model = state.model as MockLanguageModelV1
+    const doStream = model.doStream.bind(model)
+    model.doStream = async (options) => {
+      storedAtCall = stored(session.id)
+      return doStream(options)
+    }
+
+    await readStream(await chat({ sessionId: session.id, messages: [{ role: "user", content: "Salut" }] }))
+    expect(calls).toHaveLength(1)
+    expect(storedAtCall).toEqual([["user", "Salut"]])
+  })
+
+  it("keeps the question, and no partial answer, when the client aborts mid-answer", async () => {
+    const errors = vi.spyOn(console, "error").mockImplementation(() => {})
+    const session = db.createChatSession()
+    state.model = new MockLanguageModelV1({
+      doStream: async () => ({
+        stream: simulateReadableStream({
+          chunks: [
+            { type: "text-delta" as const, textDelta: "Început " },
+            { type: "text-delta" as const, textDelta: "niciodată trimis" },
+            { type: "finish" as const, finishReason: "stop" as const, usage: { promptTokens: 1, completionTokens: 1 } },
+          ],
+          chunkDelayInMs: 300,
+        }),
+        rawCall: { rawPrompt: null, rawSettings: {} },
+      }),
+    })
+
+    const controller = new AbortController()
+    const response = await chat(
+      { sessionId: session.id, messages: [{ role: "user", content: "Întrebare lungă" }] },
+      controller.signal,
+    )
+    const reader = response.body!.getReader()
+    const decoder = new TextDecoder()
+    let received = ""
+    while (!received.includes("Început")) {
+      const { done, value } = await reader.read()
+      if (done) break
+      received += decoder.decode(value, { stream: true })
+    }
+    controller.abort()
+    await reader.cancel().catch(() => {})
+
+    // Longer than the model would have needed to finish.
+    await new Promise((resolve) => setTimeout(resolve, 800))
+    expect(received).not.toContain("niciodată trimis")
+    expect(stored(session.id)).toEqual([["user", "Întrebare lungă"]])
+    errors.mockRestore()
+  })
+
+  it("does not store a question twice when it is retried after a failed answer", async () => {
+    const errors = vi.spyOn(console, "error").mockImplementation(() => {})
+    const session = db.createChatSession()
+    const question = { role: "user", content: "Ce scrie în raport?" }
+
+    failing()
+    await readStream(await chat({ sessionId: session.id, messages: [question] }))
+    expect(stored(session.id)).toEqual([["user", "Ce scrie în raport?"]])
+    errors.mockRestore()
+
+    // The client still shows the failed question and its error text, and sends both again.
+    answering("Acum merge.")
+    const retry = await chat({
+      sessionId: session.id,
+      messages: [question, { role: "assistant", content: "Ne pare rău, a apărut o eroare." }, question],
+    })
+    expect((await readStream(retry)).text).toBe("Acum merge.")
+
+    await waitFor(() => db.getChatMessages(session.id).length === 2)
+    expect(stored(session.id)).toEqual([
+      ["user", "Ce scrie în raport?"],
+      ["assistant", "Acum merge."],
+    ])
+  })
+
+  it("stores each turn once, in order, although the client re-sends the history", async () => {
+    const session = db.createChatSession()
+
+    answering("Primul răspuns.")
+    await readStream(await chat({ sessionId: session.id, messages: [{ role: "user", content: "Prima" }] }))
+    await waitFor(() => db.getChatMessages(session.id).length === 2)
+
+    answering("Al doilea răspuns.")
+    await readStream(
+      await chat({
+        sessionId: session.id,
+        messages: [
+          { role: "user", content: "Prima" },
+          { role: "assistant", content: "Primul răspuns." },
+          // The same words as the first question: still a new question.
+          { role: "user", content: "Prima" },
+        ],
+      }),
+    )
+    await waitFor(() => db.getChatMessages(session.id).length === 4)
+
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    expect(stored(session.id)).toEqual([
+      ["user", "Prima"],
+      ["assistant", "Primul răspuns."],
+      ["user", "Prima"],
+      ["assistant", "Al doilea răspuns."],
+    ])
   })
 })
