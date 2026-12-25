@@ -1,52 +1,88 @@
 import type { NextRequest } from "next/server"
 import { getAllDocuments } from "@/lib/database"
 
+export const dynamic = "force-dynamic"
+
+const POLL_INTERVAL_MS = 1000
+
 export async function GET(request: NextRequest) {
   const encoder = new TextEncoder()
+  let interval: ReturnType<typeof setInterval> | undefined
+  let onAbort: (() => void) | undefined
 
-  const stream = new ReadableStream({
+  // Stops polling. Safe to call more than once and from every exit path:
+  // all documents done, client disconnect (abort or cancel) and errors.
+  const stopPolling = () => {
+    if (interval !== undefined) {
+      clearInterval(interval)
+      interval = undefined
+    }
+    if (onAbort) {
+      request.signal.removeEventListener("abort", onAbort)
+      onAbort = undefined
+    }
+  }
+
+  const stream = new ReadableStream<Uint8Array>({
     start(controller) {
-      // Send initial data
-      const documents = getAllDocuments()
-      const data = `data: ${JSON.stringify({ type: "initial", documents })}\n\n`
-      controller.enqueue(encoder.encode(data))
+      let closed = false
 
-      // Set up periodic updates
-      const interval = setInterval(() => {
+      const close = () => {
+        if (closed) return
+        closed = true
+        stopPolling()
         try {
-          const updatedDocuments = getAllDocuments()
-          const progressData = `data: ${JSON.stringify({
-            type: "update",
-            documents: updatedDocuments,
-          })}\n\n`
-          controller.enqueue(encoder.encode(progressData))
+          controller.close()
+        } catch {
+          // Already closed or cancelled by the consumer.
+        }
+      }
 
-          // Check if all documents are completed
-          const allCompleted = updatedDocuments.every((doc) => doc.status === "completed" || doc.status === "failed")
+      const send = (type: "initial" | "update") => {
+        const documents = getAllDocuments()
+        controller.enqueue(encoder.encode(`data: ${JSON.stringify({ type, documents })}\n\n`))
+        return documents
+      }
 
-          if (allCompleted && updatedDocuments.length > 0) {
-            clearInterval(interval)
-            controller.close()
+      if (request.signal.aborted) {
+        close()
+        return
+      }
+
+      send("initial")
+
+      interval = setInterval(() => {
+        if (closed) return
+        try {
+          const documents = send("update")
+          const allDone = documents.every((doc) => doc.status === "completed" || doc.status === "failed")
+          if (allDone && documents.length > 0) {
+            close()
           }
         } catch (error) {
           console.error("Stream error:", error)
-          clearInterval(interval)
-          controller.error(error)
+          closed = true
+          stopPolling()
+          try {
+            controller.error(error)
+          } catch {
+            // The consumer is already gone.
+          }
         }
-      }, 1000) // Update every second
+      }, POLL_INTERVAL_MS)
 
-      // Cleanup on close
-      request.signal.addEventListener("abort", () => {
-        clearInterval(interval)
-        controller.close()
-      })
+      onAbort = close
+      request.signal.addEventListener("abort", onAbort, { once: true })
+    },
+    cancel() {
+      stopPolling()
     },
   })
 
   return new Response(stream, {
     headers: {
       "Content-Type": "text/event-stream",
-      "Cache-Control": "no-cache",
+      "Cache-Control": "no-cache, no-transform",
       Connection: "keep-alive",
     },
   })
