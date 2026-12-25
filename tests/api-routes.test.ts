@@ -141,6 +141,48 @@ describe("upload and document routes", () => {
     expect(existsSync(uploadDir) ? readdirSync(uploadDir) : []).toEqual([])
   })
 
+  it("stops reading a streamed body without Content-Length once it exceeds the limit", async () => {
+    const { POST } = await import("@/app/api/upload/route")
+    const encoder = new TextEncoder()
+    const filler = encoder.encode("a".repeat(64 * 1024))
+    const total = 8 * 1024 * 1024
+    let sent = 0
+
+    // A multipart body that is produced on demand, as with chunked transfer encoding.
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(
+          encoder.encode('--b\r\nContent-Disposition: form-data; name="files"; filename="big.txt"\r\n\r\n'),
+        )
+      },
+      pull(controller) {
+        if (sent < total) {
+          sent += filler.byteLength
+          controller.enqueue(filler)
+        } else {
+          controller.enqueue(encoder.encode("\r\n--b--\r\n"))
+          controller.close()
+        }
+      },
+    })
+
+    // Limit: 20 files of about 1 kB each plus 1 MB of multipart overhead.
+    process.env.MAX_UPLOAD_MB = "0.001"
+    const response = await POST(
+      new NextRequest("http://localhost/api/upload", {
+        method: "POST",
+        body,
+        headers: { "content-type": "multipart/form-data; boundary=b" },
+        duplex: "half",
+      }),
+    )
+    delete process.env.MAX_UPLOAD_MB
+
+    expect(response.status).toBe(413)
+    expect((await response.json()).error).toBe("Upload too large")
+    expect(sent).toBeLessThan(total / 2)
+  })
+
   it("keeps files inside the upload directory whatever the client names them", async () => {
     const { POST } = await import("@/app/api/upload/route")
     const outside = join(dir, "pwned.txt")

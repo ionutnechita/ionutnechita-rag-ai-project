@@ -69,6 +69,42 @@ export function contentMatchesType(type: string, head: Uint8Array): boolean {
   return !bytes.includes(0)
 }
 
+export class UploadTooLargeError extends Error {}
+
+/**
+ * Parses a multipart body, giving up with UploadTooLargeError once more than
+ * `maxBytes` have arrived. The Content-Length header cannot be relied on for
+ * this: it is absent when the client streams the body (chunked encoding).
+ */
+export async function readFormData(request: Request, maxBytes: number): Promise<FormData> {
+  if (!request.body) {
+    return request.formData()
+  }
+
+  let received = 0
+  let tooLarge = false
+  const limited = request.body.pipeThrough(
+    new TransformStream<Uint8Array, Uint8Array>({
+      transform(chunk, controller) {
+        received += chunk.byteLength
+        if (received > maxBytes) {
+          tooLarge = true
+          controller.error(new UploadTooLargeError())
+        } else {
+          controller.enqueue(chunk)
+        }
+      },
+    }),
+  )
+
+  try {
+    const contentType = request.headers.get("content-type") ?? ""
+    return await new Response(limited, { headers: { "content-type": contentType } }).formData()
+  } catch (error) {
+    throw tooLarge ? new UploadTooLargeError() : error
+  }
+}
+
 /** Joins `fileName` to `directory`, refusing anything that would land outside it. */
 export function resolveInside(directory: string, fileName: string): string {
   const root = resolve(directory)

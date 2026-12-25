@@ -9,8 +9,10 @@ import {
   detectFileType,
   getMaxUploadSize,
   getUploadDir,
+  readFormData,
   resolveInside,
   sanitizeFileName,
+  UploadTooLargeError,
 } from "@/lib/upload"
 
 interface ValidatedFile {
@@ -33,15 +35,21 @@ export async function POST(request: NextRequest) {
 
   // Refuse oversized requests before buffering them. Multipart framing adds a
   // little to every file, hence the extra megabyte.
+  const maxBodySize = MAX_FILES_PER_UPLOAD * maxFileSize + 1024 * 1024
   const declaredLength = Number(request.headers.get("content-length"))
-  if (Number.isFinite(declaredLength) && declaredLength > MAX_FILES_PER_UPLOAD * maxFileSize + 1024 * 1024) {
+  if (Number.isFinite(declaredLength) && declaredLength > maxBodySize) {
     return reject(413, "Upload too large")
   }
 
+  // The header may be missing (chunked encoding), so the limit is enforced
+  // again while the body is read.
   let formData: FormData
   try {
-    formData = await request.formData()
-  } catch {
+    formData = await readFormData(request, maxBodySize)
+  } catch (error) {
+    if (error instanceof UploadTooLargeError) {
+      return reject(413, "Upload too large")
+    }
     return reject(400, "Expected a multipart/form-data body")
   }
 
