@@ -1,13 +1,14 @@
 import Database from "better-sqlite3"
-import { join } from "path"
+import { mkdirSync } from "fs"
+import { dirname, join, resolve } from "path"
 import { createEmbedding } from "./ollama-client"
 import type { ProcessedChunk } from "./document-processor"
+import { bufferToEmbedding, embeddingToBuffer, rankBySimilarity } from "./similarity"
 
-const dbPath = join(process.cwd(), "data", "rag.db")
-const db = new Database(dbPath)
+export type EmbedFunction = (text: string) => Promise<number[]>
 
-// Initialize database tables with chat sessions
-db.exec(`
+// Keep in sync with scripts/init-database.sql (tests/database.test.ts checks it).
+const SCHEMA = `
   CREATE TABLE IF NOT EXISTS documents (
     id TEXT PRIMARY KEY,
     name TEXT NOT NULL,
@@ -55,7 +56,30 @@ db.exec(`
   CREATE INDEX IF NOT EXISTS idx_chat_messages_created_at ON chat_messages(created_at);
   CREATE INDEX IF NOT EXISTS idx_chat_sessions_updated_at ON chat_sessions(updated_at);
   CREATE INDEX IF NOT EXISTS idx_documents_status ON documents(status);
-`)
+`
+
+function openDatabase(): Database.Database {
+  const dbPath = resolve(process.env.RAG_DB_PATH || join(process.cwd(), "data", "rag.db"))
+  mkdirSync(dirname(dbPath), { recursive: true })
+
+  const connection = new Database(dbPath)
+  // SQLite ignores foreign keys (and ON DELETE CASCADE) unless asked per connection.
+  connection.pragma("foreign_keys = ON")
+  connection.exec(SCHEMA)
+
+  // Rows orphaned while foreign keys were not enforced: messages of deleted
+  // sessions and chunks of deleted documents, which search would still return.
+  connection.exec(`
+    DELETE FROM chat_messages WHERE session_id NOT IN (SELECT id FROM chat_sessions);
+    DELETE FROM embeddings WHERE document_id NOT IN (SELECT id FROM documents);
+  `)
+
+  return connection
+}
+
+// One connection per process, also across dev-server module reloads.
+const globalForDb = globalThis as typeof globalThis & { __ragDatabase?: Database.Database }
+const db = globalForDb.__ragDatabase ?? (globalForDb.__ragDatabase = openDatabase())
 
 export interface Document {
   id: string
@@ -123,19 +147,25 @@ export function getChatSession(id: string): ChatSession | null {
   return result || null
 }
 
-export function updateChatSessionTitle(id: string, title: string): void {
+/** Returns false when the session does not exist. */
+export function updateChatSessionTitle(id: string, title: string): boolean {
   const stmt = db.prepare(`
     UPDATE chat_sessions 
     SET title = ?, updated_at = CURRENT_TIMESTAMP
     WHERE id = ?
   `)
 
-  stmt.run(title, id)
+  return stmt.run(title, id).changes > 0
 }
 
-export function deleteChatSession(id: string): void {
-  const stmt = db.prepare(`DELETE FROM chat_sessions WHERE id = ?`)
-  stmt.run(id)
+/** Deletes a session and its messages. Returns false when the session does not exist. */
+export function deleteChatSession(id: string): boolean {
+  const remove = db.transaction((sessionId: string) => {
+    db.prepare(`DELETE FROM chat_messages WHERE session_id = ?`).run(sessionId)
+    return db.prepare(`DELETE FROM chat_sessions WHERE id = ?`).run(sessionId).changes > 0
+  })
+
+  return remove(id)
 }
 
 // Chat Messages
@@ -161,7 +191,7 @@ export function getChatMessages(sessionId: string): ChatMessage[] {
     `SELECT id, session_id as sessionId, role, content, created_at as createdAt
     FROM chat_messages
     WHERE session_id = ?
-    ORDER BY created_at ASC`
+    ORDER BY created_at ASC, id ASC`
   )
 
   return stmt.all(sessionId) as unknown as ChatMessage[]
@@ -182,7 +212,11 @@ export async function saveDocument(doc: Omit<Document, "createdAt">): Promise<Do
   }
 }
 
-export async function saveEmbeddings(documentId: string, chunks: ProcessedChunk[]): Promise<void> {
+export async function saveEmbeddings(
+  documentId: string,
+  chunks: ProcessedChunk[],
+  embed: EmbedFunction = createEmbedding,
+): Promise<void> {
   const stmt = db.prepare(`
     INSERT INTO embeddings (document_id, chunk_index, content, embedding, file_name, file_type, total_chunks)
     VALUES (?, ?, ?, ?, ?, ?, ?)
@@ -195,10 +229,16 @@ export async function saveEmbeddings(documentId: string, chunks: ProcessedChunk[
 
   for (let i = 0; i < chunks.length; i++) {
     const chunk = chunks[i]
+
+    if (!getDocumentById(documentId)) {
+      console.log(`Document ${documentId} was deleted, stopping embedding creation`)
+      return
+    }
+
     try {
       console.log(`Creating embedding for chunk ${i + 1}/${chunks.length}...`)
-      const embedding = await createEmbedding(chunk.content)
-      const embeddingBuffer = Buffer.from(new Float32Array(embedding).buffer)
+      const embedding = await embed(chunk.content)
+      const embeddingBuffer = embeddingToBuffer(embedding)
 
       stmt.run(
         documentId,
@@ -240,52 +280,47 @@ interface EmbeddingRow {
   total_chunks: number
 }
 
-export async function searchSimilarChunks(query: string, limit = 10) {
+export interface SimilarChunk {
+  documentId: string
+  chunkIndex: number
+  content: string
+  similarity: number
+  fileName: string
+  fileType: string
+  totalChunks: number
+}
+
+export async function searchSimilarChunks(
+  query: string,
+  limit = 10,
+  embed: EmbedFunction = createEmbedding,
+): Promise<SimilarChunk[]> {
   try {
-    console.log(`Searching for similar chunks to query: "${query.substring(0, 100)}..."`)
-    const queryEmbedding = await createEmbedding(query)
-
-    const stmt = db.prepare(`
-      SELECT 
-        document_id, 
-        chunk_index, 
-        content, 
-        embedding, 
-        file_name, 
-        file_type,
-        total_chunks
-      FROM embeddings
-    `)
-
-    const rows = stmt.all() as EmbeddingRow[]
+    const rows = db
+      .prepare(
+        `SELECT document_id, chunk_index, content, embedding, file_name, file_type, total_chunks
+         FROM embeddings`,
+      )
+      .all() as EmbeddingRow[]
     console.log(`Found ${rows.length} chunks in database`)
 
-    const similarities: Array<{
-      documentId: string
-      chunkIndex: number
-      content: string
-      similarity: number
-      fileName: string
-      fileType: string
-      totalChunks: number
-    }> = []
-
-    for (const row of rows) {
-      const embedding = new Float32Array(row.embedding.buffer)
-      const similarity = cosineSimilarity(queryEmbedding, Array.from(embedding))
-
-      similarities.push({
-        documentId: row.document_id,
-        chunkIndex: row.chunk_index,
-        content: row.content,
-        similarity,
-        fileName: row.file_name,
-        fileType: row.file_type,
-        totalChunks: row.total_chunks,
-      })
+    // Nothing to search: do not call the embedding model at all.
+    if (rows.length === 0) {
+      return []
     }
 
-    const results = similarities.sort((a, b) => b.similarity - a.similarity).slice(0, limit)
+    const queryEmbedding = await embed(query)
+    const candidates = rows.map((row) => ({ row, embedding: bufferToEmbedding(row.embedding) }))
+
+    const results = rankBySimilarity(queryEmbedding, candidates, limit).map(({ item, similarity }) => ({
+      documentId: item.row.document_id,
+      chunkIndex: item.row.chunk_index,
+      content: item.row.content,
+      similarity,
+      fileName: item.row.file_name,
+      fileType: item.row.file_type,
+      totalChunks: item.row.total_chunks,
+    }))
     console.log(
       `Returning top ${results.length} similar chunks with similarities:`,
       results.map((r) => ({ fileName: r.fileName, similarity: r.similarity.toFixed(3) })),
@@ -296,14 +331,6 @@ export async function searchSimilarChunks(query: string, limit = 10) {
     console.error("Search error:", error)
     return []
   }
-}
-
-function cosineSimilarity(a: number[], b: number[]): number {
-  const dotProduct = a.reduce((sum, val, i) => sum + val * b[i], 0)
-  const magnitudeA = Math.sqrt(a.reduce((sum, val) => sum + val * val, 0))
-  const magnitudeB = Math.sqrt(b.reduce((sum, val) => sum + val * val, 0))
-
-  return dotProduct / (magnitudeA * magnitudeB)
 }
 
 export async function updateDocumentProgress(documentId: string, progress: number, status?: string): Promise<void> {
@@ -337,16 +364,28 @@ export function getDocumentById(id: string): Document | null {
   return result || null
 }
 
-export async function deleteDocument(documentId: string): Promise<void> {
-  // Delete embeddings first (foreign key constraint)
-  const deleteEmbeddingsStmt = db.prepare(`DELETE FROM embeddings WHERE document_id = ?`)
-  deleteEmbeddingsStmt.run(documentId)
+/**
+ * Deletes a document and its embeddings. Returns the deleted document so the
+ * caller can remove the uploaded file, or null when it does not exist.
+ */
+export async function deleteDocument(documentId: string): Promise<Document | null> {
+  const remove = db.transaction((id: string) => {
+    const document = getDocumentById(id)
+    if (!document) {
+      return null
+    }
 
-  // Delete document
-  const deleteDocumentStmt = db.prepare(`DELETE FROM documents WHERE id = ?`)
-  deleteDocumentStmt.run(documentId)
+    // The embeddings table of existing databases has no ON DELETE CASCADE.
+    db.prepare(`DELETE FROM embeddings WHERE document_id = ?`).run(id)
+    db.prepare(`DELETE FROM documents WHERE id = ?`).run(id)
+    return document
+  })
 
-  console.log(`Document ${documentId} and its embeddings deleted successfully`)
+  const deleted = remove(documentId)
+  if (deleted) {
+    console.log(`Document ${documentId} and its embeddings deleted successfully`)
+  }
+  return deleted
 }
 
 export function createDefaultChatSession(): ChatSession {
