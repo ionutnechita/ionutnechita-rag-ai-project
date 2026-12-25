@@ -4,7 +4,9 @@ import { deleteChatSession, getChatSession } from "@/lib/database"
 export async function DELETE(request: Request, { params }: { params: Promise<{ sessionId: string }> }) {
   try {
     const { sessionId } = await params
-    deleteChatSession(sessionId)
+    if (!deleteChatSession(sessionId)) {
+      return NextResponse.json({ error: "Session not found" }, { status: 404 })
+    }
     return NextResponse.json({ success: true })
   } catch (error) {
     console.error("Failed to delete chat session:", error)

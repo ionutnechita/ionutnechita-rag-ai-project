@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server"
 import { getAllChatSessions, createChatSession } from "@/lib/database"
+import { isRecord, parseTitle, readJsonBody } from "@/lib/http"
 
 export async function GET() {
   try {
@@ -13,8 +14,16 @@ export async function GET() {
 
 export async function POST(request: Request) {
   try {
-    const { title } = await request.json()
-    const session = createChatSession(title || "New Chat")
+    // The body is optional: a missing or malformed one creates a session with the default title.
+    const body = await readJsonBody(request)
+    const requested = isRecord(body) ? body.title : undefined
+    const title = requested === undefined || requested === null || requested === "" ? "New Chat" : parseTitle(requested)
+
+    if (!title) {
+      return NextResponse.json({ error: "Invalid title" }, { status: 400 })
+    }
+
+    const session = createChatSession(title)
     return NextResponse.json({ session })
   } catch (error) {
     console.error("Failed to create chat session:", error)

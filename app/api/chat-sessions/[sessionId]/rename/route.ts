@@ -1,16 +1,20 @@
 import { NextResponse } from "next/server"
 import { updateChatSessionTitle } from "@/lib/database"
+import { isRecord, parseTitle, readJsonBody } from "@/lib/http"
 
 export async function PATCH(request: Request, { params }: { params: Promise<{ sessionId: string }> }) {
   try {
     const { sessionId } = await params
-    const { title } = await request.json()
+    const body = await readJsonBody(request)
+    const title = isRecord(body) ? parseTitle(body.title) : null
 
-    if (!title || typeof title !== "string" || title.trim().length === 0) {
+    if (!title) {
       return NextResponse.json({ error: "Invalid title" }, { status: 400 })
     }
 
-    updateChatSessionTitle(sessionId, title.trim())
+    if (!updateChatSessionTitle(sessionId, title)) {
+      return NextResponse.json({ error: "Session not found" }, { status: 404 })
+    }
     return NextResponse.json({ success: true })
   } catch (error) {
     console.error("Failed to rename chat session:", error)
