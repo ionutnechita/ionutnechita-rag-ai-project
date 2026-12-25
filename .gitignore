@@ -18,6 +18,13 @@ yarn-error.log*
 
 # env files
 .env*
+!.env.example
+
+# runtime data: the SQLite database and uploaded documents
+/data/*
+!/data/.gitkeep
+/uploads/*
+!/uploads/.gitkeep
 
 # vercel
 .vercel
