@@ -81,6 +81,11 @@ function openDatabase(): Database.Database {
 const globalForDb = globalThis as typeof globalThis & { __ragDatabase?: Database.Database }
 const db = globalForDb.__ragDatabase ?? (globalForDb.__ragDatabase = openDatabase())
 
+// SQLite stores CURRENT_TIMESTAMP as "YYYY-MM-DD HH:MM:SS" in UTC without a
+// zone, which JavaScript's Date parses as local time. Hand out ISO 8601 UTC.
+const CREATED_AT = `strftime('%Y-%m-%dT%H:%M:%SZ', created_at)`
+const UPDATED_AT = `strftime('%Y-%m-%dT%H:%M:%SZ', updated_at)`
+
 export interface Document {
   id: string
   name: string
@@ -137,7 +142,7 @@ export function createChatSession(title = "New Chat"): ChatSession {
 
 export function getAllChatSessions(): ChatSession[] {
   const stmt = db.prepare(`
-    SELECT id, title, created_at as createdAt, updated_at as updatedAt
+    SELECT id, title, ${CREATED_AT} as createdAt, ${UPDATED_AT} as updatedAt
     FROM chat_sessions
     ORDER BY updated_at DESC
   `)
@@ -147,7 +152,7 @@ export function getAllChatSessions(): ChatSession[] {
 
 export function getChatSession(id: string): ChatSession | null {
   const stmt = db.prepare(`
-    SELECT id, title, created_at as "createdAt", updated_at as "updatedAt"
+    SELECT id, title, ${CREATED_AT} as createdAt, ${UPDATED_AT} as updatedAt
     FROM chat_sessions
     WHERE id = ?
   `)
@@ -197,7 +202,7 @@ export function saveChatMessage(message: Omit<ChatMessage, "id" | "createdAt">):
 
 export function getChatMessages(sessionId: string): ChatMessage[] {
   const stmt = db.prepare(
-    `SELECT id, session_id as sessionId, role, content, created_at as createdAt
+    `SELECT id, session_id as sessionId, role, content, ${CREATED_AT} as createdAt
     FROM chat_messages
     WHERE session_id = ?
     ORDER BY created_at ASC, id ASC`
@@ -354,7 +359,7 @@ export async function updateDocumentProgress(documentId: string, progress: numbe
 
 export function getAllDocuments(): Document[] {
   const stmt = db.prepare(`
-    SELECT id, name, type, size, path, chunks, status, progress, created_at as createdAt
+    SELECT id, name, type, size, path, chunks, status, progress, ${CREATED_AT} as createdAt
     FROM documents
     ORDER BY created_at DESC
   `)
@@ -364,7 +369,7 @@ export function getAllDocuments(): Document[] {
 
 export function getDocumentById(id: string): Document | null {
   const stmt = db.prepare<[string], Document>(`
-    SELECT id, name, type, size, path, chunks, status, progress, created_at as createdAt
+    SELECT id, name, type, size, path, chunks, status, progress, ${CREATED_AT} as createdAt
     FROM documents
     WHERE id = ?
   `)
@@ -395,40 +400,4 @@ export async function deleteDocument(documentId: string): Promise<Document | nul
     console.log(`Document ${documentId} and its embeddings deleted successfully`)
   }
   return deleted
-}
-
-export function createDefaultChatSession(): ChatSession {
-  // Generate a unique ID with timestamp
-  const timestamp = new Date().toISOString().slice(2, 10).replace(/-/g, "") // YYMMDD format
-  const randomSuffix = Math.floor(Math.random() * 100)
-  const id = `default_chat_${timestamp}_${randomSuffix}`
-  const title = `Chat Principal_${randomSuffix}`
-
-  // Check if a default session already exists
-  const existingStmt = db.prepare(`
-    SELECT id, title, created_at as createdAt, updated_at as updatedAt
-    FROM chat_sessions
-    WHERE title LIKE 'Chat Principal%'
-    ORDER BY created_at DESC
-    LIMIT 1
-  `)
-
-  const existing = existingStmt.get() as ChatSession | undefined
-  if (existing) {
-    return existing
-  }
-
-  const stmt = db.prepare(`
-    INSERT INTO chat_sessions (id, title)
-    VALUES (?, ?)
-  `)
-
-  stmt.run(id, title)
-
-  return {
-    id,
-    title,
-    createdAt: new Date().toISOString(),
-    updatedAt: new Date().toISOString(),
-  }
 }

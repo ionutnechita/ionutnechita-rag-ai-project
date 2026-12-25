@@ -80,6 +80,27 @@ describe("chat sessions", () => {
     expect(db.getChatSession(session.id)).toBeNull()
   })
 
+  it("returns timestamps as ISO 8601 UTC, the same from every query", async () => {
+    const iso = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/
+    const session = db.createChatSession("timp")
+    db.saveChatMessage({ sessionId: session.id, role: "user", content: "x" })
+    await db.saveDocument(document("doc-time"))
+
+    const stored = db.getChatSession(session.id)!
+    const listed = db.getAllChatSessions().find((s) => s.id === session.id)!
+    expect(stored.createdAt).toMatch(iso)
+    expect(stored.updatedAt).toMatch(iso)
+    expect(listed).toEqual(stored)
+    expect(db.getChatMessages(session.id)[0].createdAt).toMatch(iso)
+    expect(db.getDocumentById("doc-time")?.createdAt).toMatch(iso)
+    expect(db.getAllDocuments().find((d) => d.id === "doc-time")?.createdAt).toMatch(iso)
+    // Parsed as UTC: within a minute of now, whatever the local time zone is.
+    expect(Math.abs(Date.parse(stored.createdAt) - Date.now())).toBeLessThan(60_000)
+
+    db.deleteChatSession(session.id)
+    await db.deleteDocument("doc-time")
+  })
+
   it("reports missing sessions instead of silently succeeding", () => {
     expect(db.getChatSession("nope")).toBeNull()
     expect(db.updateChatSessionTitle("nope", "x")).toBe(false)
