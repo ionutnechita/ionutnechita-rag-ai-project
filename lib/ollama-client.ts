@@ -3,6 +3,11 @@ import { AI_MODELS, API_CONFIG } from "./constants"
 const OLLAMA_BASE_URL = process.env.OLLAMA_BASE_URL || "http://localhost:11434"
 const EMBEDDING_MODEL = process.env.OLLAMA_EMBEDDING_MODEL || AI_MODELS.OLLAMA.EMBEDDING
 
+// Without a timeout a server that accepts the connection but never answers
+// would block an upload, a chat request or the status check forever.
+const EMBEDDING_TIMEOUT_MS = 60_000
+const STATUS_TIMEOUT_MS = 5_000
+
 interface OllamaTagsResponse {
   models?: Array<{ name: string }>
 }
@@ -21,6 +26,7 @@ export async function createEmbedding(text: string): Promise<number[]> {
           model: EMBEDDING_MODEL,
           prompt: text,
         }),
+        signal: AbortSignal.timeout(EMBEDDING_TIMEOUT_MS),
       })
 
       if (!response.ok) {
@@ -52,7 +58,7 @@ export async function createEmbedding(text: string): Promise<number[]> {
 
 export async function testOllamaConnection(): Promise<boolean> {
   try {
-    const response = await fetch(`${OLLAMA_BASE_URL}/api/tags`)
+    const response = await fetch(`${OLLAMA_BASE_URL}/api/tags`, { signal: AbortSignal.timeout(STATUS_TIMEOUT_MS) })
     if (response.ok) {
       const data: OllamaTagsResponse = await response.json()
       const hasEmbeddingModel = data.models?.some(
@@ -77,7 +83,7 @@ export async function testOllamaConnection(): Promise<boolean> {
 
 export async function getAvailableModels(): Promise<string[]> {
   try {
-    const response = await fetch(`${OLLAMA_BASE_URL}/api/tags`)
+    const response = await fetch(`${OLLAMA_BASE_URL}/api/tags`, { signal: AbortSignal.timeout(STATUS_TIMEOUT_MS) })
     if (response.ok) {
       const data: OllamaTagsResponse = await response.json()
       return data.models?.map((model) => model.name) || []
