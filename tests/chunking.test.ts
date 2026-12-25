@@ -79,6 +79,14 @@ describe("splitIntoChunks", () => {
     }
   })
 
+  it("terminates when the chunk size cannot hold a surrogate pair", () => {
+    const chunks = splitIntoChunks("a😀b", 1, 0)
+    expect(chunks.join("")).toBe("a😀b")
+    for (const chunk of chunks) {
+      expect(chunk.length).toBe(1)
+    }
+  })
+
   it("does not produce overlap when overlap is 0", () => {
     const text = Array.from({ length: 50 }, (_, i) => `Unu doi trei ${i}.`).join(" ")
     const chunks = splitIntoChunks(text, 100, 0)

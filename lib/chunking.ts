@@ -85,9 +85,10 @@ function splitLongPiece(piece: string, maxLength: number): string[] {
         current = ""
       }
       let cut = maxLength
-      // Do not cut a surrogate pair in half.
+      // Do not cut a surrogate pair in half, unless the limit leaves no
+      // choice: an empty part would never shorten the rest.
       const code = rest.charCodeAt(cut - 1)
-      if (code >= 0xd800 && code <= 0xdbff) {
+      if (cut > 1 && code >= 0xd800 && code <= 0xdbff) {
         cut -= 1
       }
       parts.push(rest.slice(0, cut))
