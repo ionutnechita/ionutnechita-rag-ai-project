@@ -13,31 +13,44 @@ interface GeminiStatus {
   error?: string
 }
 
+async function fetchStatus(): Promise<GeminiStatus> {
+  try {
+    const response = await fetch("/api/gemini/status")
+    return await response.json()
+  } catch (error) {
+    console.error("Failed to check Gemini status:", error)
+    return {
+      connected: false,
+      model: AI_MODELS.GEMINI.CHAT,
+      apiKeyConfigured: false,
+      error: "Failed to connect",
+    }
+  }
+}
+
 export function GeminiStatus() {
   const [status, setStatus] = useState<GeminiStatus | null>(null)
   const [isLoading, setIsLoading] = useState(true)
 
   const checkStatus = async () => {
     setIsLoading(true)
-    try {
-      const response = await fetch("/api/gemini/status")
-      const data = await response.json()
-      setStatus(data)
-    } catch (error) {
-      console.error("Failed to check Gemini status:", error)
-      setStatus({
-        connected: false,
-        model: AI_MODELS.GEMINI.CHAT,
-        apiKeyConfigured: false,
-        error: "Failed to connect",
-      })
-    } finally {
-      setIsLoading(false)
-    }
+    setStatus(await fetchStatus())
+    setIsLoading(false)
   }
 
   useEffect(() => {
-    checkStatus()
+    let cancelled = false
+
+    void fetchStatus().then((result) => {
+      if (!cancelled) {
+        setStatus(result)
+        setIsLoading(false)
+      }
+    })
+
+    return () => {
+      cancelled = true
+    }
   }, [])
 
   if (isLoading) {

@@ -3,6 +3,10 @@ import { AI_MODELS, API_CONFIG } from "./constants"
 const OLLAMA_BASE_URL = process.env.OLLAMA_BASE_URL || "http://localhost:11434"
 const EMBEDDING_MODEL = process.env.OLLAMA_EMBEDDING_MODEL || AI_MODELS.OLLAMA.EMBEDDING
 
+interface OllamaTagsResponse {
+  models?: Array<{ name: string }>
+}
+
 export async function createEmbedding(text: string): Promise<number[]> {
   let retries = 0
 
@@ -50,15 +54,15 @@ export async function testOllamaConnection(): Promise<boolean> {
   try {
     const response = await fetch(`${OLLAMA_BASE_URL}/api/tags`)
     if (response.ok) {
-      const data = await response.json()
+      const data: OllamaTagsResponse = await response.json()
       const hasEmbeddingModel = data.models?.some(
-        (model: any) => model.name.includes(EMBEDDING_MODEL) || model.name.includes("nomic-embed"),
+        (model) => model.name.includes(EMBEDDING_MODEL) || model.name.includes("nomic-embed"),
       )
 
       if (!hasEmbeddingModel) {
         console.warn(
           `Warning: ${EMBEDDING_MODEL} model not found. Available models:`,
-          data.models?.map((m: any) => m.name) || [],
+          data.models?.map((m) => m.name) || [],
         )
       }
 
@@ -75,8 +79,8 @@ export async function getAvailableModels(): Promise<string[]> {
   try {
     const response = await fetch(`${OLLAMA_BASE_URL}/api/tags`)
     if (response.ok) {
-      const data = await response.json()
-      return data.models?.map((model: any) => model.name) || []
+      const data: OllamaTagsResponse = await response.json()
+      return data.models?.map((model) => model.name) || []
     }
     return []
   } catch (error) {

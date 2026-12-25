@@ -1,5 +1,4 @@
 import { NextResponse } from "next/server"
-import { google } from "@ai-sdk/google"
 import { AI_MODELS } from "@/lib/constants"
 
 export async function GET() {
@@ -16,28 +15,16 @@ export async function GET() {
       })
     }
 
-    // Test connection by making a simple request
-    try {
-      const testModel = google(model)
+    // No request is made to Gemini here: only the presence and the shape of
+    // the key are checked, so "connected" means "looks configured".
+    const isValidKey = apiKey.startsWith("AIza") && apiKey.length > 30
 
-      // We can't easily test without making an actual request,
-      // so we'll just check if the API key is present and properly formatted
-      const isValidKey = apiKey.startsWith("AIza") && apiKey.length > 30
-
-      return NextResponse.json({
-        connected: isValidKey,
-        model,
-        apiKeyConfigured: true,
-        error: isValidKey ? undefined : "Invalid API key format",
-      })
-    } catch (error) {
-      return NextResponse.json({
-        connected: false,
-        model,
-        apiKeyConfigured: true,
-        error: "Failed to initialize model",
-      })
-    }
+    return NextResponse.json({
+      connected: isValidKey,
+      model,
+      apiKeyConfigured: true,
+      error: isValidKey ? undefined : "Invalid API key format",
+    })
   } catch (error) {
     console.error("Gemini status check failed:", error)
     return NextResponse.json(

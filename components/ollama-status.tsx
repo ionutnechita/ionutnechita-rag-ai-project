@@ -14,32 +14,45 @@ interface OllamaStatus {
   error?: string
 }
 
+async function fetchStatus(): Promise<OllamaStatus> {
+  try {
+    const response = await fetch("/api/ollama/status")
+    return await response.json()
+  } catch (error) {
+    console.error("Failed to check Ollama status:", error)
+    return {
+      connected: false,
+      models: [],
+      embeddingModel: AI_MODELS.OLLAMA.EMBEDDING,
+      baseUrl: "http://localhost:11434",
+      error: "Failed to connect",
+    }
+  }
+}
+
 export function OllamaStatus() {
   const [status, setStatus] = useState<OllamaStatus | null>(null)
   const [isLoading, setIsLoading] = useState(true)
 
   const checkStatus = async () => {
     setIsLoading(true)
-    try {
-      const response = await fetch("/api/ollama/status")
-      const data = await response.json()
-      setStatus(data)
-    } catch (error) {
-      console.error("Failed to check Ollama status:", error)
-      setStatus({
-        connected: false,
-        models: [],
-        embeddingModel: AI_MODELS.OLLAMA.EMBEDDING,
-        baseUrl: "http://localhost:11434",
-        error: "Failed to connect",
-      })
-    } finally {
-      setIsLoading(false)
-    }
+    setStatus(await fetchStatus())
+    setIsLoading(false)
   }
 
   useEffect(() => {
-    checkStatus()
+    let cancelled = false
+
+    void fetchStatus().then((result) => {
+      if (!cancelled) {
+        setStatus(result)
+        setIsLoading(false)
+      }
+    })
+
+    return () => {
+      cancelled = true
+    }
   }, [])
 
   if (isLoading) {

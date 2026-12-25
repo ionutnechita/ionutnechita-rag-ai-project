@@ -28,6 +28,12 @@ interface Message {
   content: string
 }
 
+interface StoredMessage {
+  id?: number
+  role: "user" | "assistant"
+  content: string
+}
+
 interface Document {
   id: string
   name: string
@@ -37,6 +43,36 @@ interface Document {
   status: "processing" | "completed" | "failed"
   progress: number
   createdAt: string
+}
+
+async function fetchMessages(sessionId: string): Promise<Message[] | null> {
+  try {
+    const response = await fetch(`/api/chat-sessions/${sessionId}/messages`)
+    if (!response.ok) return null
+
+    const data = await response.json()
+    return data.messages.map((msg: StoredMessage) => ({
+      id: msg.id?.toString() || `msg_${Date.now()}_${Math.random()}`,
+      role: msg.role,
+      content: msg.content,
+    }))
+  } catch (error) {
+    console.error("Failed to load messages:", error)
+    return null
+  }
+}
+
+async function fetchDocuments(): Promise<Document[] | null> {
+  try {
+    const response = await fetch("/api/documents")
+    if (!response.ok) return null
+
+    const data = await response.json()
+    return data.documents
+  } catch (error) {
+    console.error("Failed to load documents:", error)
+    return null
+  }
 }
 
 class ChatError extends Error {
@@ -68,16 +104,74 @@ export default function RAGChatbot() {
   const [showUploadDialog, setShowUploadDialog] = useState(false)
   const scrollAreaRef = useRef<HTMLDivElement>(null)
 
+  const loadMessages = async (sessionId: string) => {
+    const loaded = await fetchMessages(sessionId)
+    if (loaded) setMessages(loaded)
+  }
+
+  const loadDocuments = async () => {
+    const loaded = await fetchDocuments()
+    if (loaded) setDocuments(loaded)
+  }
+
   // Load chat sessions and documents on mount
   useEffect(() => {
-    loadChatSessions()
-    loadDocuments()
+    let cancelled = false
+
+    const loadChatSessions = async () => {
+      try {
+        const response = await fetch("/api/chat-sessions")
+        if (!response.ok || cancelled) return
+
+        const data = await response.json()
+        const sessions: ChatSession[] = data.sessions
+        setChatSessions(sessions)
+
+        // Select the default session, creating it if it doesn't exist
+        const defaultSession = sessions.find((s) => s.title.startsWith("Chat Principal"))
+        if (defaultSession) {
+          setCurrentSessionId(defaultSession.id)
+          return
+        }
+
+        const title = `Chat Principal_${Math.floor(Math.random() * 100)}`
+        const created = await fetch("/api/chat-sessions", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ title }),
+        })
+        if (!created.ok || cancelled) return
+
+        const { session } = await created.json()
+        setChatSessions((prev) => [session, ...prev])
+        setCurrentSessionId(session.id)
+      } catch (error) {
+        console.error("Failed to load chat sessions:", error)
+      }
+    }
+
+    void loadChatSessions()
+    void fetchDocuments().then((loaded) => {
+      if (loaded && !cancelled) setDocuments(loaded)
+    })
+
+    return () => {
+      cancelled = true
+    }
   }, [])
 
   // Load messages when session changes
   useEffect(() => {
-    if (currentSessionId) {
-      loadMessages(currentSessionId)
+    if (!currentSessionId) return
+
+    // Ignore the answer if another session was selected in the meantime.
+    let cancelled = false
+    void fetchMessages(currentSessionId).then((loaded) => {
+      if (loaded && !cancelled) setMessages(loaded)
+    })
+
+    return () => {
+      cancelled = true
     }
   }, [currentSessionId])
 
@@ -90,82 +184,6 @@ export default function RAGChatbot() {
       }
     }
   }, [messages])
-
-  const loadChatSessions = async () => {
-    try {
-      const response = await fetch("/api/chat-sessions")
-      if (response.ok) {
-        const data = await response.json()
-        setChatSessions(data.sessions)
-
-        // If no current session, look for default session or create one
-        if (!currentSessionId) {
-          const defaultSession = data.sessions.find((s: ChatSession) => s.title.startsWith("Chat Principal"))
-          if (defaultSession) {
-            setCurrentSessionId(defaultSession.id)
-          } else {
-            // Create default session if it doesn't exist
-            createDefaultSession()
-          }
-        }
-      }
-    } catch (error) {
-      console.error("Failed to load chat sessions:", error)
-    }
-  }
-
-  const createDefaultSession = async () => {
-    try {
-      // Generate unique title with timestamp
-      const timestamp = new Date().toISOString().slice(2, 10).replace(/-/g, "")
-      const randomSuffix = Math.floor(Math.random() * 100)
-      const title = `Chat Principal_${randomSuffix}`
-
-      const response = await fetch("/api/chat-sessions", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ title }),
-      })
-
-      if (response.ok) {
-        const data = await response.json()
-        setChatSessions((prev) => [data.session, ...prev])
-        setCurrentSessionId(data.session.id)
-      }
-    } catch (error) {
-      console.error("Failed to create default session:", error)
-    }
-  }
-
-  const loadMessages = async (sessionId: string) => {
-    try {
-      const response = await fetch(`/api/chat-sessions/${sessionId}/messages`)
-      if (response.ok) {
-        const data = await response.json()
-        setMessages(
-          data.messages.map((msg: any) => ({
-            id: msg.id?.toString() || `msg_${Date.now()}_${Math.random()}`,
-            role: msg.role,
-            content: msg.content,
-          })),
-        )
-      }
-    } catch (error) {
-      console.error("Failed to load messages:", error)
-    }
-  }
-
-  const loadDocuments = async () => {
-    try {
-      const response = await fetch("/api/documents")
-      if (response.ok) {
-        const data = await response.json()
-        setDocuments(data.documents)
-      }
-    } catch (error) {
-      console.error("Failed to load documents:", error)
-    }
-  }
 
   const createNewChat = async () => {
     try {

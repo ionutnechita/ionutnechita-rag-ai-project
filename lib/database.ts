@@ -97,7 +97,8 @@ export type PublicDocument = Omit<Document, "path">
 
 /** A document as API clients see it: without the absolute path on the server's disk. */
 export function toPublicDocument(document: Document): PublicDocument {
-  const { path: _path, ...publicDocument } = document
+  const publicDocument: PublicDocument & { path?: string } = { ...document }
+  delete publicDocument.path
   return publicDocument
 }
 
