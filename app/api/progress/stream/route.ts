@@ -1,5 +1,5 @@
 import type { NextRequest } from "next/server"
-import { getAllDocuments } from "@/lib/database"
+import { getAllDocuments, toPublicDocument } from "@/lib/database"
 
 export const dynamic = "force-dynamic"
 
@@ -39,7 +39,7 @@ export async function GET(request: NextRequest) {
       }
 
       const send = (type: "initial" | "update") => {
-        const documents = getAllDocuments()
+        const documents = getAllDocuments().map(toPublicDocument)
         controller.enqueue(encoder.encode(`data: ${JSON.stringify({ type, documents })}\n\n`))
         return documents
       }

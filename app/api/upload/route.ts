@@ -2,7 +2,7 @@ import { type NextRequest, NextResponse } from "next/server"
 import { writeFile, mkdir, unlink } from "fs/promises"
 import { v4 as uuidv4 } from "uuid"
 import { processDocument, type ProcessedChunk } from "@/lib/document-processor"
-import { saveDocument, saveEmbeddings, type Document } from "@/lib/database"
+import { saveDocument, saveEmbeddings, toPublicDocument, type PublicDocument } from "@/lib/database"
 import {
   MAX_FILES_PER_UPLOAD,
   contentMatchesType,
@@ -81,7 +81,7 @@ export async function POST(request: NextRequest) {
     const uploadDir = getUploadDir()
     await mkdir(uploadDir, { recursive: true })
 
-    const documents: Document[] = []
+    const documents: PublicDocument[] = []
     const failures: UploadFailure[] = []
 
     for (const { name, type, file } of validated) {
@@ -108,7 +108,7 @@ export async function POST(request: NextRequest) {
           status: "processing",
           progress: 0,
         })
-        documents.push(document)
+        documents.push(toPublicDocument(document))
 
         // Embeddings are created in the background; progress is polled by the client.
         void processEmbeddingsInBackground(fileId, chunks)

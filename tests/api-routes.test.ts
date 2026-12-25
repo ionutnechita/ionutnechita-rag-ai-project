@@ -163,7 +163,9 @@ describe("upload and document routes", () => {
       expect(name).toMatch(/^[0-9a-f-]{36}-pwned\.txt$/)
     }
     for (const document of body.documents) {
-      expect(document.path.startsWith(uploadDir)).toBe(true)
+      // The server's directory layout is not part of the API.
+      expect(document).not.toHaveProperty("path")
+      expect(db.getDocumentById(document.id)?.path.startsWith(uploadDir)).toBe(true)
     }
   })
 
@@ -182,11 +184,13 @@ describe("upload and document routes", () => {
     expect(uploaded).toHaveLength(1)
     const [document] = uploaded
     expect(document).toMatchObject({ name: "Notițe.txt", type: "text/plain", chunks: 1, status: "processing" })
-    expect(readFileSync(document.path, "utf-8")).toBe("Prima propoziție. A doua propoziție.")
+    const storedPath = db.getDocumentById(document.id)!.path
+    expect(readFileSync(storedPath, "utf-8")).toBe("Prima propoziție. A doua propoziție.")
 
     await waitFor(() => db.getDocumentById(document.id)?.status === "completed")
     const listed = await (await documents.GET()).json()
     expect(listed.documents.map((d: { id: string }) => d.id)).toContain(document.id)
+    expect(JSON.stringify(listed)).not.toContain(uploadDir)
 
     const id = params({ documentId: document.id })
     const state = await progress.GET(new NextRequest("http://localhost/api"), id)
@@ -196,7 +200,7 @@ describe("upload and document routes", () => {
     expect(results.some((r) => r.documentId === document.id && r.content.includes("[Sursă: Notițe.txt]"))).toBe(true)
 
     expect((await DELETE(jsonRequest("DELETE"), id)).status).toBe(200)
-    expect(existsSync(document.path)).toBe(false)
+    expect(existsSync(storedPath)).toBe(false)
     expect(db.getDocumentById(document.id)).toBeNull()
     expect((await DELETE(jsonRequest("DELETE"), id)).status).toBe(404)
     expect((await progress.GET(new NextRequest("http://localhost/api"), id)).status).toBe(404)

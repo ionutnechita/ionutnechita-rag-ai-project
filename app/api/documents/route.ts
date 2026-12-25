@@ -1,9 +1,9 @@
 import { NextResponse } from "next/server"
-import { getAllDocuments } from "@/lib/database"
+import { getAllDocuments, toPublicDocument } from "@/lib/database"
 
 export async function GET() {
   try {
-    const documents = getAllDocuments()
+    const documents = getAllDocuments().map(toPublicDocument)
 
     return NextResponse.json({
       success: true,
