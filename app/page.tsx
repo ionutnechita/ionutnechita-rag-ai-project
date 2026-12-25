@@ -104,9 +104,17 @@ export default function RAGChatbot() {
   const [showUploadDialog, setShowUploadDialog] = useState(false)
   const scrollAreaRef = useRef<HTMLDivElement>(null)
 
-  const loadMessages = async (sessionId: string) => {
+  // The session on screen right now, for callbacks that outlive a render.
+  const activeSessionIdRef = useRef<string | null>(null)
+  useEffect(() => {
+    activeSessionIdRef.current = currentSessionId
+  }, [currentSessionId])
+
+  /** Reloads the messages of a session, unless another one was selected in the meantime. */
+  const reloadMessages = async (sessionId: string) => {
+    if (activeSessionIdRef.current !== sessionId) return
     const loaded = await fetchMessages(sessionId)
-    if (loaded) setMessages(loaded)
+    if (loaded && activeSessionIdRef.current === sessionId) setMessages(loaded)
   }
 
   const loadDocuments = async () => {
@@ -341,8 +349,10 @@ export default function RAGChatbot() {
       }
 
       // Reload messages to get the saved versions with proper IDs
+      // The user may switch sessions before this runs: it must not put this
+      // session's messages into the other one.
       setTimeout(() => {
-        loadMessages(currentSessionId)
+        void reloadMessages(currentSessionId)
       }, 500)
     } catch (error) {
       console.error("Chat error:", error)
