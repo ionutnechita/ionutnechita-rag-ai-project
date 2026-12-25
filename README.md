@@ -29,9 +29,9 @@ Un agent AI bazat pe tehnologia RAG (Retrieval-Augmented Generation) care permit
 
 2. **Instalează dependințele**
    ```bash
-   npm install --legacy-peer-deps
+   npm install
    # sau
-   yarn install --legacy-peer-deps
+   yarn install
    ```
 
 3. **Configurează variabilele de mediu**
