@@ -63,16 +63,18 @@ function openDatabase(): Database.Database {
   mkdirSync(dirname(dbPath), { recursive: true })
 
   const connection = new Database(dbPath)
-  // SQLite ignores foreign keys (and ON DELETE CASCADE) unless asked per connection.
+  // better-sqlite3 enables foreign keys by default; say so explicitly because
+  // the cascade from chat_sessions to chat_messages depends on it.
   connection.pragma("foreign_keys = ON")
   connection.exec(SCHEMA)
 
-  // Rows orphaned while foreign keys were not enforced: messages of deleted
-  // sessions and chunks of deleted documents, which search would still return.
-  connection.exec(`
-    DELETE FROM chat_messages WHERE session_id NOT IN (SELECT id FROM chat_sessions);
-    DELETE FROM embeddings WHERE document_id NOT IN (SELECT id FROM documents);
-  `)
+  // Embeddings are created by a background task of the server process, so a
+  // document still "processing" when the server starts was interrupted by a
+  // restart and would otherwise stay in that state forever. The production
+  // build also loads this module, possibly next to a running server: skip it.
+  if (process.env.NEXT_PHASE !== "phase-production-build") {
+    connection.exec(`UPDATE documents SET status = 'failed' WHERE status = 'processing'`)
+  }
 
   return connection
 }
