@@ -27,11 +27,13 @@ interface DocumentUploadDialogProps {
 export function DocumentUploadDialog({ open, onOpenChange, onUploadComplete }: DocumentUploadDialogProps) {
   const [documents, setDocuments] = useState<Document[]>([])
   const [isUploading, setIsUploading] = useState(false)
+  const [uploadError, setUploadError] = useState<string | null>(null)
 
   const handleFileUpload = async (files: FileList) => {
     if (!files.length) return
 
     setIsUploading(true)
+    setUploadError(null)
     const formData = new FormData()
 
     Array.from(files).forEach((file) => {
@@ -44,15 +46,25 @@ export function DocumentUploadDialog({ open, onOpenChange, onUploadComplete }: D
         body: formData,
       })
 
-      if (response.ok) {
-        const result = await response.json()
+      const result = await response.json().catch(() => null)
+
+      if (response.ok && result) {
         setDocuments((prev) => [...prev, ...result.documents])
+
+        if (result.failures?.length) {
+          setUploadError(
+            result.failures.map((failure: { name: string; error: string }) => `${failure.name}: ${failure.error}`).join("; "),
+          )
+        }
 
         // Start polling for progress updates
         pollProgress(result.documents.map((d: Document) => d.id))
+      } else {
+        setUploadError(result?.error || `Încărcarea a eșuat (HTTP ${response.status})`)
       }
     } catch (error) {
       console.error("Upload failed:", error)
+      setUploadError("Încărcarea a eșuat. Verifică conexiunea și încearcă din nou.")
     } finally {
       setIsUploading(false)
     }
@@ -100,6 +112,12 @@ export function DocumentUploadDialog({ open, onOpenChange, onUploadComplete }: D
 
         <div className="flex-1 overflow-y-auto space-y-6">
           <DocumentUpload onUpload={handleFileUpload} isUploading={isUploading} />
+
+          {uploadError && (
+            <p role="alert" className="text-sm text-red-600 bg-red-50 border border-red-200 rounded-lg p-3">
+              {uploadError}
+            </p>
+          )}
 
           {documents.length > 0 && (
             <div>
