@@ -1,5 +1,5 @@
 import { readFile } from "fs/promises"
-import { PDFExtract } from "pdf.js-extract"
+import { Worker } from "worker_threads"
 import * as xml2js from "xml2js"
 import { splitIntoChunks } from "./chunking"
 
@@ -47,20 +47,77 @@ export async function processDocument(filePath: string, mimeType: string, fileNa
   }
 }
 
+/** A document that is refused because it exceeds a processing limit. The message is shown to the user. */
+export class DocumentLimitError extends Error {}
+
+const DEFAULT_PDF_MAX_PAGES = 1000
+const DEFAULT_PDF_TIMEOUT_SECONDS = 60
+
+function positiveNumber(value: string | undefined, fallback: number): number {
+  const parsed = Number(value)
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback
+}
+
+/** Most pages a PDF may have: PDF_MAX_PAGES from the environment, 1000 by default. */
+export function getPdfMaxPages(): number {
+  return Math.max(1, Math.floor(positiveNumber(process.env.PDF_MAX_PAGES, DEFAULT_PDF_MAX_PAGES)))
+}
+
+/** Longest a PDF may take to parse: PDF_TIMEOUT_SECONDS from the environment, 60 by default. */
+export function getPdfTimeoutSeconds(): number {
+  return positiveNumber(process.env.PDF_TIMEOUT_SECONDS, DEFAULT_PDF_TIMEOUT_SECONDS)
+}
+
+// Runs in a worker thread. pdf.js parses on the thread that calls it and
+// offers no way to interrupt that, so the only time limit that really stops
+// the work is to end the thread it runs on. The package is resolved from the
+// working directory, like every other external package of the server.
+// One page more than the limit is requested, to tell "at the limit" from
+// "over it" without parsing the rest of the document.
+const PDF_WORKER_SOURCE = `
+  const { parentPort, workerData } = require("worker_threads")
+  const { PDFExtract } = require("pdf.js-extract")
+  new PDFExtract().extract(workerData.filePath, { lastPage: workerData.maxPages + 1 }).then(
+    (data) => {
+      const pages = (data && data.pages) || []
+      const text = pages.map((page) => (page.content || []).map((item) => item.str).join(" ")).join("\\n")
+      parentPort.postMessage({ pages: pages.length, text })
+    },
+    (error) => parentPort.postMessage({ error: String((error && error.message) || error) }),
+  )
+`
+
+type PdfWorkerResult = { pages: number; text: string } | { error: string }
+
 async function extractPDFText(filePath: string): Promise<string> {
-  const pdfExtract = new PDFExtract()
-  return new Promise((resolve, reject) => {
-    pdfExtract.extract(filePath, {}, (err, data) => {
-      if (err) {
-        reject(err)
-        return
-      }
+  const maxPages = getPdfMaxPages()
+  const timeoutSeconds = getPdfTimeoutSeconds()
+  const worker = new Worker(PDF_WORKER_SOURCE, { eval: true, workerData: { filePath, maxPages } })
 
-      const text = data?.pages?.map((page) => page.content?.map((item) => item.str).join(" ")).join("\n") || ""
-
-      resolve(text)
+  let timer: ReturnType<typeof setTimeout> | undefined
+  try {
+    const result = await new Promise<PdfWorkerResult | "timeout">((resolve, reject) => {
+      timer = setTimeout(() => resolve("timeout"), timeoutSeconds * 1000)
+      worker.once("message", resolve)
+      worker.once("error", reject)
+      worker.once("exit", (code) => reject(new Error(`PDF worker stopped unexpectedly (exit code ${code})`)))
     })
-  })
+
+    if (result === "timeout") {
+      throw new DocumentLimitError(`PDF text extraction took too long (limit ${timeoutSeconds} s)`)
+    }
+    if ("error" in result) {
+      throw new Error(result.error)
+    }
+    if (result.pages > maxPages) {
+      throw new DocumentLimitError(`PDF has too many pages (limit ${maxPages})`)
+    }
+    return result.text
+  } finally {
+    clearTimeout(timer)
+    // Ends the thread even in the middle of parsing; nothing is left running.
+    await worker.terminate()
+  }
 }
 
 async function extractXMLText(filePath: string): Promise<string> {

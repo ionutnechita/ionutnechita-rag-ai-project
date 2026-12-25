@@ -1,8 +1,9 @@
 import { mkdtemp, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { afterAll, beforeAll, describe, expect, it } from "vitest"
-import { processDocument, xmlToText } from "@/lib/document-processor"
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest"
+import { DocumentLimitError, processDocument, xmlToText } from "@/lib/document-processor"
+import { buildPdf } from "./helpers/pdf"
 
 let dir: string
 
@@ -81,6 +82,61 @@ describe("processDocument", () => {
     const chunks = await processDocument(join(__dirname, "fixtures", "hello.pdf"), "application/pdf", "hello.pdf")
     expect(chunks).toHaveLength(1)
     expect(chunks[0].content).toContain("Salut din PDF")
+  })
+
+  describe("PDF limits", () => {
+    afterEach(() => {
+      delete process.env.PDF_MAX_PAGES
+      delete process.env.PDF_TIMEOUT_SECONDS
+      vi.restoreAllMocks()
+    })
+
+    it("reads every page of a PDF within the page limit", async () => {
+      const path = join(dir, "three.pdf")
+      await writeFile(path, buildPdf(3))
+      process.env.PDF_MAX_PAGES = "3"
+
+      const chunks = await processDocument(path, "application/pdf", "three.pdf")
+      expect(chunks).toHaveLength(1)
+      expect(chunks[0].content).toContain("Pagina 1\nPagina 2\nPagina 3")
+    })
+
+    it("refuses a PDF with more pages than the limit", async () => {
+      vi.spyOn(console, "error").mockImplementation(() => {})
+      const path = join(dir, "four.pdf")
+      await writeFile(path, buildPdf(4))
+      process.env.PDF_MAX_PAGES = "3"
+
+      const failure = await processDocument(path, "application/pdf", "four.pdf").catch((error) => error)
+      expect(failure).toBeInstanceOf(DocumentLimitError)
+      expect(failure.message).toBe("PDF has too many pages (limit 3)")
+    })
+
+    it("gives up, and stops the parser, when extraction exceeds the time limit", async () => {
+      vi.spyOn(console, "error").mockImplementation(() => {})
+      const path = join(dir, "slow.pdf")
+      await writeFile(path, buildPdf(3000))
+      process.env.PDF_TIMEOUT_SECONDS = "0.05"
+
+      const started = Date.now()
+      const failure = await processDocument(path, "application/pdf", "slow.pdf").catch((error) => error)
+      expect(failure).toBeInstanceOf(DocumentLimitError)
+      expect(failure.message).toBe("PDF text extraction took too long (limit 0.05 s)")
+      expect(Date.now() - started).toBeLessThan(2000)
+
+      // The parser is gone: nothing keeps using the CPU after the rejection.
+      const before = process.cpuUsage()
+      await new Promise((resolve) => setTimeout(resolve, 300))
+      const used = process.cpuUsage(before)
+      expect((used.user + used.system) / 1000).toBeLessThan(150)
+    })
+
+    it("falls back to the defaults for unusable settings", async () => {
+      process.env.PDF_MAX_PAGES = "zero"
+      process.env.PDF_TIMEOUT_SECONDS = "-1"
+      const chunks = await processDocument(join(__dirname, "fixtures", "hello.pdf"), "application/pdf", "hello.pdf")
+      expect(chunks[0].content).toContain("Salut din PDF")
+    })
   })
 
   it("rejects unsupported types", async () => {

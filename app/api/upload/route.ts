@@ -1,7 +1,7 @@
 import { type NextRequest, NextResponse } from "next/server"
 import { writeFile, mkdir, unlink } from "fs/promises"
 import { v4 as uuidv4 } from "uuid"
-import { processDocument, type ProcessedChunk } from "@/lib/document-processor"
+import { DocumentLimitError, processDocument, type ProcessedChunk } from "@/lib/document-processor"
 import { saveDocument, saveEmbeddings, toPublicDocument, type PublicDocument } from "@/lib/database"
 import {
   MAX_FILES_PER_UPLOAD,
@@ -123,13 +123,10 @@ export async function POST(request: NextRequest) {
       } catch (error) {
         // Do not leave a file behind that no document row points to.
         await unlink(filePath).catch(() => {})
-        if (!(error instanceof EmptyDocumentError)) {
+        if (!(error instanceof EmptyDocumentError || error instanceof DocumentLimitError)) {
           console.error(`Failed to process ${name}:`, error)
         }
-        failures.push({
-          name,
-          error: error instanceof EmptyDocumentError ? "No text could be extracted" : "Failed to process file",
-        })
+        failures.push({ name, error: describeFailure(error) })
       }
     }
 
@@ -148,6 +145,17 @@ export async function POST(request: NextRequest) {
 }
 
 class EmptyDocumentError extends Error {}
+
+function describeFailure(error: unknown): string {
+  if (error instanceof EmptyDocumentError) {
+    return "No text could be extracted"
+  }
+  // A limit the user can do something about: say which one.
+  if (error instanceof DocumentLimitError) {
+    return error.message
+  }
+  return "Failed to process file"
+}
 
 async function processEmbeddingsInBackground(documentId: string, chunks: ProcessedChunk[]) {
   try {

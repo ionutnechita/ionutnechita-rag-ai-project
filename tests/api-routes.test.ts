@@ -3,6 +3,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { NextRequest } from "next/server"
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest"
+import { buildPdf } from "./helpers/pdf"
 import { resetDatabase } from "./helpers/reset-database"
 
 // The embedding model is the external boundary: no Ollama server is needed.
@@ -60,6 +61,7 @@ beforeEach(async () => {
 
 afterEach(() => {
   delete process.env.MAX_UPLOAD_MB
+  delete process.env.PDF_MAX_PAGES
 })
 
 afterAll(() => {
@@ -287,6 +289,26 @@ describe("upload and document routes", () => {
     expect(onlyBad.status).toBe(422)
     expect(readdirSync(uploadDir)).toHaveLength(1)
     await embedded(body.documents)
+  })
+
+  it("answers 422 for a PDF with too many pages and removes it", async () => {
+    const { POST } = await import("@/app/api/upload/route")
+    const errors = vi.spyOn(console, "error").mockImplementation(() => {})
+    process.env.PDF_MAX_PAGES = "2"
+
+    const tooLong = await POST(uploadRequest([{ name: "lung.pdf", content: buildPdf(3), type: "application/pdf" }]))
+    expect(tooLong.status).toBe(422)
+    expect(await tooLong.json()).toEqual({
+      error: "lung.pdf: PDF has too many pages (limit 2)",
+      failures: [{ name: "lung.pdf", error: "PDF has too many pages (limit 2)" }],
+    })
+    expect(readdirSync(uploadDir)).toEqual([])
+    expect(db.getAllDocuments()).toEqual([])
+    errors.mockRestore()
+
+    const fits = await POST(uploadRequest([{ name: "scurt.pdf", content: buildPdf(2), type: "application/pdf" }]))
+    expect(fits.status).toBe(200)
+    await embedded((await fits.json()).documents)
   })
 
   it("never deletes a file outside the upload directory", async () => {
