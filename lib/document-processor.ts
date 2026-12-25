@@ -1,6 +1,7 @@
 import { readFile } from "fs/promises"
 import { PDFExtract } from "pdf.js-extract"
 import * as xml2js from "xml2js"
+import { splitIntoChunks } from "./chunking"
 
 export interface ProcessedChunk {
   content: string
@@ -28,7 +29,7 @@ export async function processDocument(filePath: string, mimeType: string, fileNa
     }
 
     // Split content into chunks with metadata
-    const textChunks = splitIntoChunks(content, 1000, 200)
+    const textChunks = splitIntoChunks(content)
 
     return textChunks.map((chunk, index) => ({
       content: `[Sursă: ${fileName}]\n\n${chunk}`,
@@ -63,73 +64,35 @@ async function extractPDFText(filePath: string): Promise<string> {
 }
 
 async function extractXMLText(filePath: string): Promise<string> {
-  const xmlContent = await readFile(filePath, "utf-8")
-  const parser = new xml2js.Parser()
-
-  return new Promise((resolve, reject) => {
-    parser.parseString(xmlContent, (err, result) => {
-      if (err) {
-        reject(err)
-        return
-      }
-
-      // Extract text content from XML
-      const text = extractTextFromXMLObject(result)
-      resolve(text)
-    })
-  })
+  return xmlToText(await readFile(filePath, "utf-8"))
 }
 
-function extractTextFromXMLObject(obj: any): string {
-  let text = ""
+/** Returns the text nodes of an XML document, in document order, without tags or attributes. */
+export async function xmlToText(xmlContent: string): Promise<string> {
+  const parser = new xml2js.Parser()
+  const result = await parser.parseStringPromise(xmlContent)
+  return extractTextFromXMLObject(result)
+}
 
+function extractTextFromXMLObject(obj: unknown): string {
   if (typeof obj === "string") {
-    return obj
+    return obj.trim()
   }
 
   if (Array.isArray(obj)) {
-    return obj.map((item) => extractTextFromXMLObject(item)).join(" ")
+    return obj
+      .map((item) => extractTextFromXMLObject(item))
+      .filter((text) => text.length > 0)
+      .join(" ")
   }
 
   if (typeof obj === "object" && obj !== null) {
-    for (const key in obj) {
-      if (key !== "$") {
-        // Skip XML attributes
-        text += extractTextFromXMLObject(obj[key]) + " "
-      }
-    }
+    return Object.entries(obj)
+      .filter(([key]) => key !== "$") // Skip XML attributes
+      .map(([, value]) => extractTextFromXMLObject(value))
+      .filter((text) => text.length > 0)
+      .join(" ")
   }
 
-  return text.trim()
-}
-
-function splitIntoChunks(text: string, chunkSize: number, overlap: number): string[] {
-  const chunks: string[] = []
-  const sentences = text.split(/[.!?]+/).filter((s) => s.trim().length > 0)
-
-  let currentChunk = ""
-  let currentSize = 0
-
-  for (const sentence of sentences) {
-    const sentenceLength = sentence.length
-
-    if (currentSize + sentenceLength > chunkSize && currentChunk.length > 0) {
-      chunks.push(currentChunk.trim())
-
-      // Create overlap
-      const words = currentChunk.split(" ")
-      const overlapWords = words.slice(-Math.floor(overlap / 10))
-      currentChunk = overlapWords.join(" ") + " " + sentence
-      currentSize = currentChunk.length
-    } else {
-      currentChunk += sentence + ". "
-      currentSize += sentenceLength
-    }
-  }
-
-  if (currentChunk.trim().length > 0) {
-    chunks.push(currentChunk.trim())
-  }
-
-  return chunks
+  return ""
 }
