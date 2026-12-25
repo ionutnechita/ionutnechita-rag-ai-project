@@ -41,6 +41,17 @@ describe("sanitizeFileName", () => {
     expect(name.length).toBeLessThanOrEqual(120)
     expect(name.endsWith(".pdf")).toBe(true)
   })
+
+  it("keeps the stored name within the 255-byte limit of file systems", () => {
+    // 37 bytes are taken by the "<uuid>-" prefix of the stored file.
+    for (const stem of ["ș".repeat(115), "я".repeat(120), "文".repeat(100), "😀".repeat(60)]) {
+      const name = sanitizeFileName(stem + ".txt")
+      expect(Buffer.byteLength(name) + 37).toBeLessThanOrEqual(255)
+      expect(name.endsWith(".txt")).toBe(true)
+      expect(name.isWellFormed()).toBe(true)
+      expect(Array.from(name).length).toBeGreaterThan(40)
+    }
+  })
 })
 
 describe("detectFileType", () => {

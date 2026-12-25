@@ -282,4 +282,14 @@ describe("upload and document routes", () => {
     expect((await DELETE(jsonRequest("DELETE"), params({ documentId: "evil" }))).status).toBe(200)
     expect(existsSync(victim)).toBe(true)
   })
+
+  it("stores a long non-ASCII file name", async () => {
+    const { POST } = await import("@/app/api/upload/route")
+    const response = await POST(uploadRequest([{ name: "я".repeat(119) + ".txt", content: "Text scurt." }]))
+    expect(response.status).toBe(200)
+
+    const [document] = (await response.json()).documents
+    expect(document.name).toMatch(/^я+\.txt$/)
+    expect(readdirSync(uploadDir).filter((name) => name.startsWith(document.id))).toHaveLength(1)
+  })
 })

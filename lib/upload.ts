@@ -3,6 +3,9 @@ import { UI_CONFIG } from "./constants"
 
 export const MAX_FILES_PER_UPLOAD = 20
 const MAX_FILE_NAME_LENGTH = 120
+// File systems limit a name to 255 bytes, not characters, and the stored name
+// also carries a 37-byte id prefix.
+const MAX_FILE_NAME_BYTES = 200
 
 const TYPES_BY_EXTENSION: Record<string, string> = {
   ".pdf": "application/pdf",
@@ -38,16 +41,18 @@ export function sanitizeFileName(name: string): string {
   if (cleaned.length === 0) {
     return "document"
   }
-  if (cleaned.length <= MAX_FILE_NAME_LENGTH) {
+  const fits = (value: string) =>
+    value.length <= MAX_FILE_NAME_LENGTH && Buffer.byteLength(value) <= MAX_FILE_NAME_BYTES
+  if (fits(cleaned)) {
     return cleaned
   }
 
   const extension = extname(cleaned).slice(0, 10)
-  const stem = Array.from(cleaned.slice(0, cleaned.length - extension.length))
-    .slice(0, MAX_FILE_NAME_LENGTH - extension.length)
-    .join("")
-    .trimEnd()
-  return stem + extension
+  const stem = Array.from(cleaned.slice(0, cleaned.length - extension.length)).slice(0, MAX_FILE_NAME_LENGTH)
+  while (stem.length > 1 && !fits(stem.join("") + extension)) {
+    stem.pop()
+  }
+  return stem.join("").trimEnd() + extension
 }
 
 /**
