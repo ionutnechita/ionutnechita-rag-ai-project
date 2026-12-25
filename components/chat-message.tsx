@@ -5,12 +5,15 @@ import { Avatar, AvatarFallback } from "@/components/ui/avatar"
 import { User, Bot, Copy, Check } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { cn } from "@/lib/utils"
+import { formatMessageTime } from "@/lib/message-time"
 import { useState } from "react"
 
 interface Message {
   id: string
   role: "user" | "assistant"
   content: string
+  /** ISO 8601 time the message was written. */
+  createdAt?: string
 }
 
 interface ChatMessageProps {
@@ -20,6 +23,7 @@ interface ChatMessageProps {
 export function ChatMessage({ message }: ChatMessageProps) {
   const [copied, setCopied] = useState(false)
   const isUser = message.role === "user"
+  const time = formatMessageTime(message.createdAt)
 
   const copyToClipboard = async () => {
     await navigator.clipboard.writeText(message.content)
@@ -40,8 +44,12 @@ export function ChatMessage({ message }: ChatMessageProps) {
       <div className={cn("flex flex-col gap-2 max-w-[80%]", isUser ? "items-end" : "items-start")}>
         <div className="flex items-center gap-2 text-xs text-gray-500">
           <span className="font-medium">{isUser ? "Tu" : "Gemini AI"}</span>
-          <span>•</span>
-          <span>{new Date().toLocaleTimeString("ro-RO", { hour: "2-digit", minute: "2-digit" })}</span>
+          {time && (
+            <>
+              <span>•</span>
+              <span>{time}</span>
+            </>
+          )}
         </div>
 
         <Card

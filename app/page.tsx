@@ -26,12 +26,14 @@ interface Message {
   id: string
   role: "user" | "assistant"
   content: string
+  createdAt?: string
 }
 
 interface StoredMessage {
   id?: number
   role: "user" | "assistant"
   content: string
+  createdAt?: string
 }
 
 interface Document {
@@ -55,6 +57,7 @@ async function fetchMessages(sessionId: string): Promise<Message[] | null> {
       id: msg.id?.toString() || `msg_${Date.now()}_${Math.random()}`,
       role: msg.role,
       content: msg.content,
+      createdAt: msg.createdAt,
     }))
   } catch (error) {
     console.error("Failed to load messages:", error)
@@ -280,6 +283,7 @@ export default function RAGChatbot() {
       id: `msg_${Date.now()}_${Math.random()}`,
       role: "user",
       content: input.trim(),
+      createdAt: new Date().toISOString(),
     }
 
     // Add user message immediately
@@ -293,6 +297,7 @@ export default function RAGChatbot() {
       id: assistantMessageId,
       role: "assistant",
       content: "",
+      createdAt: new Date().toISOString(),
     }
 
     setMessages((prev) => [...prev, assistantMessage])
@@ -365,6 +370,7 @@ export default function RAGChatbot() {
         id: `error_${Date.now()}`,
         role: "assistant",
         content: chatErrorMessage(error),
+        createdAt: new Date().toISOString(),
       }
       setMessages((prev) => [...prev, errorMessage])
     } finally {
