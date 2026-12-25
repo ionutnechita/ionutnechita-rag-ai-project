@@ -2,7 +2,8 @@ import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSy
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { NextRequest } from "next/server"
-import { afterAll, beforeAll, describe, expect, it, vi } from "vitest"
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest"
+import { resetDatabase } from "./helpers/reset-database"
 
 // The embedding model is the external boundary: no Ollama server is needed.
 vi.mock("@/lib/ollama-client", () => ({
@@ -37,6 +38,11 @@ const waitFor = async (condition: () => boolean) => {
   expect(condition()).toBe(true)
 }
 
+// Embeddings are created after the response was sent. A test that uploads a
+// good file waits for them, so the background work never outlives the test.
+const embedded = (documents: Array<{ id: string }>) =>
+  waitFor(() => documents.every((document) => db.getDocumentById(document.id)?.status === "completed"))
+
 beforeAll(async () => {
   dir = mkdtempSync(join(tmpdir(), "rag-api-"))
   uploadDir = join(dir, "uploads")
@@ -44,6 +50,16 @@ beforeAll(async () => {
   process.env.RAG_UPLOAD_DIR = uploadDir
   vi.spyOn(console, "log").mockImplementation(() => {})
   db = await import("@/lib/database")
+})
+
+// Every test starts from an empty database and an empty upload directory.
+beforeEach(async () => {
+  await resetDatabase(db)
+  rmSync(uploadDir, { recursive: true, force: true })
+})
+
+afterEach(() => {
+  delete process.env.MAX_UPLOAD_MB
 })
 
 afterAll(() => {
@@ -209,6 +225,7 @@ describe("upload and document routes", () => {
       expect(document).not.toHaveProperty("path")
       expect(db.getDocumentById(document.id)?.path.startsWith(uploadDir)).toBe(true)
     }
+    await embedded(body.documents)
   })
 
   it("processes a text upload, embeds it and deletes it with its file", async () => {
@@ -250,8 +267,6 @@ describe("upload and document routes", () => {
 
   it("reports files without text and removes them, keeping the good ones", async () => {
     const { POST } = await import("@/app/api/upload/route")
-    const before = readdirSync(uploadDir).length
-
     const mixed = await POST(
       uploadRequest([
         { name: "blank.txt", content: " \n \n" },
@@ -266,11 +281,12 @@ describe("upload and document routes", () => {
       { name: "blank.txt", error: "No text could be extracted" },
       { name: "broken.xml", error: "Failed to process file" },
     ])
-    expect(readdirSync(uploadDir)).toHaveLength(before + 1)
+    expect(readdirSync(uploadDir)).toHaveLength(1)
 
     const onlyBad = await POST(uploadRequest([{ name: "blank.txt", content: "   " }]))
     expect(onlyBad.status).toBe(422)
-    expect(readdirSync(uploadDir)).toHaveLength(before + 1)
+    expect(readdirSync(uploadDir)).toHaveLength(1)
+    await embedded(body.documents)
   })
 
   it("never deletes a file outside the upload directory", async () => {
@@ -291,5 +307,6 @@ describe("upload and document routes", () => {
     const [document] = (await response.json()).documents
     expect(document.name).toMatch(/^я+\.txt$/)
     expect(readdirSync(uploadDir).filter((name) => name.startsWith(document.id))).toHaveLength(1)
+    await embedded([document])
   })
 })

@@ -4,8 +4,9 @@ import { join } from "node:path"
 import { APICallError, simulateReadableStream } from "ai"
 import { MockLanguageModelV1 } from "ai/test"
 import { NextRequest } from "next/server"
-import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest"
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest"
 import { createDataStreamParser } from "@/lib/data-stream"
+import { resetDatabase } from "./helpers/reset-database"
 
 // The two external boundaries are stubbed: the Gemini chat model and the Ollama embedding model.
 const state = vi.hoisted(() => ({ model: undefined as unknown, requestedModel: "" }))
@@ -77,6 +78,11 @@ beforeAll(async () => {
   vi.spyOn(console, "log").mockImplementation(() => {})
   db = await import("@/lib/database")
   ;({ POST } = await import("@/app/api/chat/route"))
+})
+
+// Every test starts without documents and sessions, whatever ran before it.
+beforeEach(async () => {
+  await resetDatabase(db)
 })
 
 afterEach(() => {

@@ -2,8 +2,9 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import Database from "better-sqlite3"
-import { afterAll, beforeAll, describe, expect, it, vi } from "vitest"
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest"
 import type { ProcessedChunk } from "@/lib/document-processor"
+import { resetDatabase } from "./helpers/reset-database"
 
 type Db = typeof import("@/lib/database")
 
@@ -45,6 +46,11 @@ beforeAll(async () => {
   process.env.RAG_DB_PATH = dbPath
   vi.spyOn(console, "log").mockImplementation(() => {})
   db = await import("@/lib/database")
+})
+
+// Every test starts from an empty database, whatever ran before it.
+beforeEach(async () => {
+  await resetDatabase(db)
 })
 
 afterAll(() => {
@@ -138,6 +144,18 @@ describe("chat sessions", () => {
 })
 
 describe("documents and search", () => {
+  // doc-a: two chunks (pisică + câine, pește); doc-b: one chunk (pisică).
+  const indexTwoDocuments = async () => {
+    await db.saveDocument(document("doc-a"))
+    await db.saveDocument(document("doc-b"))
+    await db.saveEmbeddings(
+      "doc-a",
+      [chunk("doc-a.txt", 0, 2, "o pisică și un câine"), chunk("doc-a.txt", 1, 2, "doar un pește")],
+      embed,
+    )
+    await db.saveEmbeddings("doc-b", [chunk("doc-b.txt", 0, 1, "numai pisică")], embed)
+  }
+
   it("returns no results, without calling the embedding model, when nothing is indexed", async () => {
     const spy = vi.fn(embed)
     expect(await db.searchSimilarChunks("pisică", 5, spy)).toEqual([])
@@ -146,15 +164,10 @@ describe("documents and search", () => {
 
   it("stores embeddings, tracks progress and ranks chunks by similarity", async () => {
     await db.saveDocument(document("doc-a"))
-    await db.saveDocument(document("doc-b"))
     expect(db.getDocumentById("doc-a")).toMatchObject({ status: "processing", progress: 0 })
+    await db.deleteDocument("doc-a")
 
-    await db.saveEmbeddings(
-      "doc-a",
-      [chunk("doc-a.txt", 0, 2, "o pisică și un câine"), chunk("doc-a.txt", 1, 2, "doar un pește")],
-      embed,
-    )
-    await db.saveEmbeddings("doc-b", [chunk("doc-b.txt", 0, 1, "numai pisică")], embed)
+    await indexTwoDocuments()
 
     expect(db.getDocumentById("doc-a")).toMatchObject({ status: "completed", progress: 100 })
     expect(db.getAllDocuments().map((d) => d.id).sort()).toEqual(["doc-a", "doc-b"])
@@ -189,6 +202,9 @@ describe("documents and search", () => {
   })
 
   it("deletes a document together with its embeddings", async () => {
+    await indexTwoDocuments()
+    expect(raw("SELECT id FROM embeddings WHERE document_id = ?", "doc-a")).toHaveLength(2)
+
     const deleted = await db.deleteDocument("doc-a")
     expect(deleted?.path).toBe("/tmp/doc-a.txt")
     expect(db.getDocumentById("doc-a")).toBeNull()
