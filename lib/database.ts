@@ -59,7 +59,7 @@ const SCHEMA = `
 `
 
 function openDatabase(): Database.Database {
-  const dbPath = resolve(process.env.RAG_DB_PATH || join(process.cwd(), "data", "rag.db"))
+  const dbPath = resolve(/*turbopackIgnore: true*/ process.env.RAG_DB_PATH || join(process.cwd(), "data", "rag.db"))
   mkdirSync(dirname(dbPath), { recursive: true })
 
   const connection = new Database(dbPath)

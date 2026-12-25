@@ -13,6 +13,7 @@ import { GeminiStatus } from "@/components/gemini-status"
 import { DocumentUploadDialog } from "@/components/document-upload-dialog"
 import { DocumentSidebarList } from "@/components/document-sidebar-list"
 import { ChatSessionItem } from "@/components/chat-session-item"
+import { createDataStreamParser, type DataStreamEvent } from "@/lib/data-stream"
 
 interface ChatSession {
   id: string
@@ -36,6 +37,25 @@ interface Document {
   status: "processing" | "completed" | "failed"
   progress: number
   createdAt: string
+}
+
+class ChatError extends Error {
+  constructor(readonly code?: string) {
+    super(code || "chat_error")
+  }
+}
+
+function chatErrorMessage(error: unknown): string {
+  switch (error instanceof ChatError ? error.code : undefined) {
+    case "provider_not_configured":
+      return "Cheia API pentru Gemini nu este configurată pe server (GOOGLE_GENERATIVE_AI_API_KEY)."
+    case "provider_error":
+      return "Modelul AI nu a putut răspunde. Verifică cheia API și conexiunea, apoi încearcă din nou."
+    case "session_not_found":
+      return "Această conversație nu mai există. Creează un chat nou."
+    default:
+      return "Ne pare rău, a apărut o eroare. Te rugăm să încerci din nou."
+  }
 }
 
 export default function RAGChatbot() {
@@ -265,41 +285,41 @@ export default function RAGChatbot() {
       })
 
       if (!response.ok) {
-        throw new Error(`HTTP error! status: ${response.status}`)
+        const failure = await response.json().catch(() => null)
+        throw new ChatError(failure?.code)
       }
 
       const reader = response.body?.getReader()
       const decoder = new TextDecoder()
+      const parser = createDataStreamParser()
       let assistantContent = ""
+
+      const handleEvents = (events: DataStreamEvent[]) => {
+        for (const event of events) {
+          if (event.type === "error") {
+            console.error("Chat stream error:", event.message)
+            throw new ChatError("provider_error")
+          }
+
+          assistantContent += event.text
+        }
+
+        if (events.length > 0) {
+          // Update the assistant message in real-time
+          setMessages((prev) =>
+            prev.map((msg) => (msg.id === assistantMessageId ? { ...msg, content: assistantContent } : msg)),
+          )
+        }
+      }
 
       if (reader) {
         while (true) {
           const { done, value } = await reader.read()
           if (done) break
-
-          const chunk = decoder.decode(value, { stream: true })
-          const lines = chunk.split("\n")
-
-          for (const line of lines) {
-            if (line.startsWith("0:")) {
-              try {
-                const jsonStr = line.slice(2)
-                const data = JSON.parse(jsonStr)
-
-                if (data.content) {
-                  assistantContent += data.content
-
-                  // Update the assistant message in real-time
-                  setMessages((prev) =>
-                    prev.map((msg) => (msg.id === assistantMessageId ? { ...msg, content: assistantContent } : msg)),
-                  )
-                }
-              } catch (parseError) {
-                console.error("Failed to parse streaming data:", parseError)
-              }
-            }
-          }
+          handleEvents(parser.push(decoder.decode(value, { stream: true })))
         }
+        handleEvents(parser.push(decoder.decode()))
+        handleEvents(parser.flush())
       }
 
       // Reload messages to get the saved versions with proper IDs
@@ -316,7 +336,7 @@ export default function RAGChatbot() {
       const errorMessage: Message = {
         id: `error_${Date.now()}`,
         role: "assistant",
-        content: "Ne pare rău, a apărut o eroare. Te rugăm să încerci din nou.",
+        content: chatErrorMessage(error),
       }
       setMessages((prev) => [...prev, errorMessage])
     } finally {

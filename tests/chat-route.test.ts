@@ -1,0 +1,196 @@
+import { mkdtempSync, rmSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import { APICallError, simulateReadableStream } from "ai"
+import { MockLanguageModelV1 } from "ai/test"
+import { NextRequest } from "next/server"
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest"
+import { createDataStreamParser } from "@/lib/data-stream"
+
+// The two external boundaries are stubbed: the Gemini chat model and the Ollama embedding model.
+const state = vi.hoisted(() => ({ model: undefined as unknown, requestedModel: "" }))
+
+vi.mock("@ai-sdk/google", () => ({
+  google: (modelId: string) => {
+    state.requestedModel = modelId
+    return state.model
+  },
+}))
+
+vi.mock("@/lib/ollama-client", () => ({
+  createEmbedding: vi.fn(async (text: string) => [text.includes("pisic") ? 1 : 0, text.includes("câin") ? 1 : 0, 0.01]),
+}))
+
+let dir: string
+let db: typeof import("@/lib/database")
+let POST: typeof import("@/app/api/chat/route").POST
+
+type DoStream = NonNullable<ConstructorParameters<typeof MockLanguageModelV1>[0]>["doStream"]
+
+const answering = (...deltas: string[]) => {
+  const calls: Array<{ prompt: unknown }> = []
+  const doStream: DoStream = async (options) => {
+    calls.push({ prompt: options.prompt })
+    return {
+      stream: simulateReadableStream({
+        chunks: [
+          ...deltas.map((textDelta) => ({ type: "text-delta" as const, textDelta })),
+          { type: "finish" as const, finishReason: "stop" as const, usage: { promptTokens: 1, completionTokens: 1 } },
+        ],
+      }),
+      rawCall: { rawPrompt: null, rawSettings: {} },
+    }
+  }
+  state.model = new MockLanguageModelV1({ doStream })
+  return calls
+}
+
+const chat = (body: unknown) =>
+  POST(
+    new NextRequest("http://localhost/api/chat", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: typeof body === "string" ? body : JSON.stringify(body),
+    }),
+  )
+
+const readStream = async (response: Response) => {
+  const parser = createDataStreamParser()
+  const events = [...parser.push(await response.text()), ...parser.flush()]
+  return {
+    text: events.flatMap((event) => (event.type === "text" ? [event.text] : [])).join(""),
+    errors: events.flatMap((event) => (event.type === "error" ? [event.message] : [])),
+  }
+}
+
+const waitFor = async (condition: () => boolean) => {
+  for (let i = 0; i < 200 && !condition(); i++) {
+    await new Promise((resolve) => setTimeout(resolve, 10))
+  }
+  expect(condition()).toBe(true)
+}
+
+beforeAll(async () => {
+  dir = mkdtempSync(join(tmpdir(), "rag-chat-"))
+  process.env.RAG_DB_PATH = join(dir, "rag.db")
+  process.env.GOOGLE_GENERATIVE_AI_API_KEY = "test-key"
+  vi.spyOn(console, "log").mockImplementation(() => {})
+  db = await import("@/lib/database")
+  ;({ POST } = await import("@/app/api/chat/route"))
+})
+
+afterEach(() => {
+  process.env.GOOGLE_GENERATIVE_AI_API_KEY = "test-key"
+})
+
+afterAll(() => {
+  delete process.env.RAG_DB_PATH
+  delete process.env.GOOGLE_GENERATIVE_AI_API_KEY
+  rmSync(dir, { recursive: true, force: true })
+})
+
+describe("POST /api/chat", () => {
+  it("rejects malformed requests with 400 and a JSON error", async () => {
+    answering("never")
+    for (const body of ["{broken", {}, { sessionId: "s", messages: [] }, { sessionId: "s", messages: "hi" }]) {
+      const response = await chat(body)
+      expect(response.status).toBe(400)
+      expect(await response.json()).toMatchObject({ code: "invalid_request" })
+    }
+  })
+
+  it("answers 404 for an unknown session", async () => {
+    answering("never")
+    const response = await chat({ sessionId: "missing", messages: [{ role: "user", content: "Salut" }] })
+    expect(response.status).toBe(404)
+    expect(await response.json()).toMatchObject({ code: "session_not_found" })
+  })
+
+  it("answers 503 right away when no API key is configured", async () => {
+    const calls = answering("never")
+    delete process.env.GOOGLE_GENERATIVE_AI_API_KEY
+    const session = db.createChatSession()
+
+    const response = await chat({ sessionId: session.id, messages: [{ role: "user", content: "Salut" }] })
+    expect(response.status).toBe(503)
+    const body = await response.json()
+    expect(body.code).toBe("provider_not_configured")
+    expect(JSON.stringify(body)).not.toContain("test-key")
+    expect(calls).toHaveLength(0)
+    expect(db.getChatMessages(session.id)).toEqual([])
+  })
+
+  it("streams the answer and stores the exchange when no documents exist", async () => {
+    const calls = answering("Nu am ", "informații.")
+    const session = db.createChatSession()
+
+    const response = await chat({ sessionId: session.id, messages: [{ role: "user", content: "Ce scrie în raport?" }] })
+    expect(response.status).toBe(200)
+    expect(response.headers.get("content-type")).toContain("text/plain")
+    expect(await readStream(response)).toEqual({ text: "Nu am informații.", errors: [] })
+
+    expect(state.requestedModel).toBe("gemini-2.5-flash")
+    expect(JSON.stringify(calls[0].prompt)).toContain("Nu am găsit informații relevante")
+
+    await waitFor(() => db.getChatMessages(session.id).length === 2)
+    expect(db.getChatMessages(session.id).map((m) => [m.role, m.content])).toEqual([
+      ["user", "Ce scrie în raport?"],
+      ["assistant", "Nu am informații."],
+    ])
+  })
+
+  it("puts the most similar chunks, with their file names, into the system prompt", async () => {
+    await db.saveDocument({ id: "d1", name: "animale.txt", type: "text/plain", size: 1, path: "/x/animale.txt", chunks: 2 })
+    const chunk = (index: number, content: string) => ({
+      content,
+      metadata: { fileName: "animale.txt", fileType: "text/plain", chunkIndex: index, totalChunks: 2, source: "animale.txt" },
+    })
+    await db.saveEmbeddings("d1", [chunk(0, "Despre câini și lesă."), chunk(1, "Despre pisici și tors.")])
+
+    const calls = answering("Conform fișierului animale.txt, pisicile torc.")
+    const session = db.createChatSession()
+    const response = await chat({
+      sessionId: session.id,
+      messages: [
+        { role: "user", content: "Salut" },
+        { role: "assistant", content: "Bună!" },
+        { role: "user", content: "Ce fac pisicile?" },
+      ],
+    })
+    expect((await readStream(response)).text).toBe("Conform fișierului animale.txt, pisicile torc.")
+
+    const prompt = calls[0].prompt as Array<{ role: string; content: unknown }>
+    expect(prompt.map((message) => message.role)).toEqual(["system", "user", "assistant", "user"])
+    const system = String(prompt[0].content)
+    expect(system).toContain("=== Din fișierul: animale.txt ===")
+    expect(system).toContain("Fragment 2/2")
+    // Best match first.
+    expect(system.indexOf("Despre pisici")).toBeGreaterThan(-1)
+    expect(system.indexOf("Despre pisici")).toBeLessThan(system.indexOf("Despre câini"))
+  })
+
+  it("reports a provider failure in the stream without leaking details or saving a half exchange", async () => {
+    const errors = vi.spyOn(console, "error").mockImplementation(() => {})
+    state.model = new MockLanguageModelV1({
+      doStream: async () => {
+        throw new APICallError({
+          message: "API key not valid: test-key",
+          url: "https://generativelanguage.googleapis.com/",
+          requestBodyValues: {},
+          statusCode: 400,
+        })
+      },
+    })
+    const session = db.createChatSession()
+
+    const response = await chat({ sessionId: session.id, messages: [{ role: "user", content: "Salut" }] })
+    const { text, errors: streamed } = await readStream(response)
+    expect(text).toBe("")
+    expect(streamed).toEqual(["The AI provider rejected the request (HTTP 400)"])
+    expect(errors).toHaveBeenCalled()
+    errors.mockRestore()
+
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    expect(db.getChatMessages(session.id)).toEqual([])
+  })
+})

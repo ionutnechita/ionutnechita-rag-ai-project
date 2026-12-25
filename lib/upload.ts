@@ -17,7 +17,7 @@ export function getMaxUploadSize(): number {
 }
 
 export function getUploadDir(): string {
-  return resolve(process.env.RAG_UPLOAD_DIR || join(process.cwd(), "uploads"))
+  return resolve(/*turbopackIgnore: true*/ process.env.RAG_UPLOAD_DIR || join(process.cwd(), "uploads"))
 }
 
 /**

@@ -1,51 +1,76 @@
 import type { NextRequest } from "next/server"
-import { streamText } from "ai"
+import { APICallError, streamText } from "ai"
 import { google } from "@ai-sdk/google"
-import { searchSimilarChunks, saveChatMessage } from "@/lib/database"
+import { searchSimilarChunks, saveChatMessage, getChatSession, type SimilarChunk } from "@/lib/database"
+import { parseChatRequest } from "@/lib/chat-request"
+import { readJsonBody } from "@/lib/http"
 import { AI_MODELS } from "@/lib/constants"
 
 // Maximum duration in seconds for this API route
 export const maxDuration = 30 // Static value required by Next.js
 
+// How many chunks are handed to the model as context.
+const CONTEXT_CHUNKS = 59
+
+function errorResponse(status: number, code: string, error: string) {
+  return Response.json({ error, code }, { status })
+}
+
+function buildContext(relevantChunks: SimilarChunk[]): string {
+  if (relevantChunks.length === 0) {
+    return "Nu am găsit informații relevante în documentele încărcate pentru această întrebare."
+  }
+
+  const chunksByFile = new Map<string, SimilarChunk[]>()
+  for (const chunk of relevantChunks) {
+    const chunks = chunksByFile.get(chunk.fileName) ?? []
+    chunks.push(chunk)
+    chunksByFile.set(chunk.fileName, chunks)
+  }
+
+  let context = "Context din documentele încărcate:\n\n"
+  for (const [fileName, chunks] of chunksByFile) {
+    context += `=== Din fișierul: ${fileName} ===\n`
+    for (const chunk of chunks) {
+      context += `Fragment ${chunk.chunkIndex + 1}/${chunk.totalChunks} (similaritate: ${chunk.similarity.toFixed(3)}):\n${chunk.content}\n\n`
+    }
+    context += "\n"
+  }
+
+  console.log(`Found relevant content from ${chunksByFile.size} files`)
+  return context
+}
+
+/** What the client is told when the model fails mid-stream. Details stay in the server log. */
+function describeProviderError(error: unknown): string {
+  if (APICallError.isInstance(error) && error.statusCode) {
+    return `The AI provider rejected the request (HTTP ${error.statusCode})`
+  }
+  return "The AI provider is unavailable"
+}
+
 export async function POST(req: NextRequest) {
   try {
-    const { sessionId, messages } = await req.json()
-    const lastMessage = messages[messages.length - 1]
+    const parsed = parseChatRequest(await readJsonBody(req))
+    if (!parsed.ok) {
+      return errorResponse(400, "invalid_request", parsed.error)
+    }
+    const { sessionId, messages, question } = parsed.request
 
-    console.log(`Processing chat request for session ${sessionId}: "${lastMessage.content.substring(0, 100)}..."`)
+    if (!getChatSession(sessionId)) {
+      return errorResponse(404, "session_not_found", "Chat session not found")
+    }
+
+    // Fail fast with a clear answer instead of an error buried in the stream.
+    if (!process.env.GOOGLE_GENERATIVE_AI_API_KEY) {
+      return errorResponse(503, "provider_not_configured", "GOOGLE_GENERATIVE_AI_API_KEY is not configured")
+    }
+
+    console.log(`Processing chat request for session ${sessionId} (${question.length} characters)`)
 
     // Search for relevant document chunks using Ollama embeddings
-    const relevantChunks = await searchSimilarChunks(lastMessage.content, 59)
-
-    // Build enhanced context with file information
-    let context = ""
-    if (relevantChunks.length > 0) {
-      const chunksByFile = relevantChunks.reduce(
-        (acc, chunk) => {
-          if (!acc[chunk.fileName]) {
-            acc[chunk.fileName] = []
-          }
-          acc[chunk.fileName].push(chunk)
-          return acc
-        },
-        {} as Record<string, typeof relevantChunks>,
-      )
-
-      context = "Context din documentele încărcate:\n\n"
-
-      Object.entries(chunksByFile).forEach(([fileName, chunks]) => {
-        context += `=== Din fișierul: ${fileName} ===\n`
-        chunks.forEach((chunk, index) => {
-          context += `Fragment ${chunk.chunkIndex + 1}/${chunk.totalChunks} (similaritate: ${chunk.similarity.toFixed(3)}):\n${chunk.content}\n\n`
-        })
-        context += "\n"
-      })
-
-      console.log(`Found relevant content from ${Object.keys(chunksByFile).length} files`)
-    } else {
-      context = "Nu am găsit informații relevante în documentele încărcate pentru această întrebare."
-      console.log("No relevant chunks found for the query")
-    }
+    const relevantChunks = await searchSimilarChunks(question, CONTEXT_CHUNKS)
+    const context = buildContext(relevantChunks)
 
     const systemPrompt = `Ești un asistent AI specializat în analiza documentelor. 
 
@@ -64,29 +89,26 @@ ${context}`
     const result = streamText({
       model: google(AI_MODELS.GEMINI.CHAT),
       system: systemPrompt,
-      messages: messages.map((msg: any) => ({
-        role: msg.role,
-        content: msg.content,
-      })),
+      messages,
+      abortSignal: req.signal,
+      onError: ({ error }) => {
+        console.error("Chat stream error:", error)
+      },
       onFinish: async (result) => {
-        // Save chat messages to database
-        await saveChatMessage({
-          sessionId,
-          role: "user",
-          content: lastMessage.content,
-        })
-        await saveChatMessage({
-          sessionId,
-          role: "assistant",
-          content: result.text,
-        })
-        console.log("Chat messages saved to database")
+        // The session may have been deleted while the answer was streaming.
+        try {
+          saveChatMessage({ sessionId, role: "user", content: question })
+          saveChatMessage({ sessionId, role: "assistant", content: result.text })
+          console.log("Chat messages saved to database")
+        } catch (error) {
+          console.error("Failed to save chat messages:", error)
+        }
       },
     })
 
-    return result.toDataStreamResponse()
+    return result.toDataStreamResponse({ getErrorMessage: describeProviderError })
   } catch (error) {
     console.error("Chat error:", error)
-    return new Response("Internal Server Error", { status: 500 })
+    return errorResponse(500, "internal_error", "Internal Server Error")
   }
 }
