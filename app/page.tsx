@@ -131,11 +131,22 @@ export default function RAGChatbot() {
     activeSessionIdRef.current = currentSessionId
   }, [currentSessionId])
 
+  // The notice this page wrote about the last answer of a session: that it
+  // failed or was cut off. It is not stored, so it is put back under the
+  // stored messages whenever they are loaded, until the next question there.
+  // Otherwise a chat whose answer failed while another chat was on screen
+  // would show the question alone, with no word about what happened.
+  const noticesRef = useRef(new Map<string, Message>())
+  const withNotice = (sessionId: string, loaded: Message[]) => {
+    const notice = noticesRef.current.get(sessionId)
+    return notice ? [...loaded, notice] : loaded
+  }
+
   /** Reloads the messages of a session, unless another one was selected in the meantime. */
   const reloadMessages = async (sessionId: string) => {
     if (activeSessionIdRef.current !== sessionId) return
     const loaded = await fetchMessages(sessionId)
-    if (loaded && activeSessionIdRef.current === sessionId) setMessages(loaded)
+    if (loaded && activeSessionIdRef.current === sessionId) setMessages(withNotice(sessionId, loaded))
   }
 
   const loadDocuments = async () => {
@@ -196,7 +207,7 @@ export default function RAGChatbot() {
     // Ignore the answer if another session was selected in the meantime.
     let cancelled = false
     void fetchMessages(currentSessionId).then((loaded) => {
-      if (loaded && !cancelled) setMessages(loaded)
+      if (loaded && !cancelled) setMessages(withNotice(currentSessionId, loaded))
     })
 
     return () => {
@@ -311,6 +322,7 @@ export default function RAGChatbot() {
     // Add user message immediately
     setMessages((prev) => [...prev, userMessage])
     setInput("")
+    noticesRef.current.delete(sessionId)
 
     // The answer starts empty and is filled in as it arrives
     const assistantMessage: Message = {
@@ -387,20 +399,19 @@ export default function RAGChatbot() {
       }
 
       // An answer the provider cut off is stored like any other, and nothing
-      // in the stored answer says so. The notice is therefore only shown for
-      // the answer that just arrived; reloading the messages would remove it.
+      // in the stored answer says so: only this page knows, until it is reloaded.
       if (cutOff) {
+        const notice: Message = {
+          id: `notice_${Date.now()}`,
+          role: "assistant",
+          content: cutOffMessage(cutOff),
+          createdAt: new Date().toISOString(),
+          local: true,
+        }
+        noticesRef.current.set(sessionId, notice)
         if (activeSessionIdRef.current === sessionId) {
-          const notice: Message = {
-            id: `notice_${Date.now()}`,
-            role: "assistant",
-            content: cutOffMessage(cutOff),
-            createdAt: new Date().toISOString(),
-            local: true,
-          }
           setMessages((prev) => [...prev, notice])
         }
-        return
       }
 
       // Reload messages to get the saved versions with proper IDs
@@ -413,15 +424,17 @@ export default function RAGChatbot() {
       console.error("Chat error:", error)
 
       // The error belongs to the session that asked. If another session is
-      // on screen now, it must not appear there as if that chat had failed.
+      // on screen now, it must not appear there as if that chat had failed;
+      // it is shown when the user returns to the chat that asked.
+      const errorMessage: Message = {
+        id: `error_${Date.now()}`,
+        role: "assistant",
+        content: chatErrorMessage(error),
+        createdAt: new Date().toISOString(),
+        local: true,
+      }
+      noticesRef.current.set(sessionId, errorMessage)
       if (activeSessionIdRef.current === sessionId) {
-        const errorMessage: Message = {
-          id: `error_${Date.now()}`,
-          role: "assistant",
-          content: chatErrorMessage(error),
-          createdAt: new Date().toISOString(),
-          local: true,
-        }
         setMessages((prev) => [...prev, errorMessage])
       }
     } finally {
