@@ -101,8 +101,9 @@ describe("processDocument", () => {
       expect(chunks[0].content).toContain("Pagina 1\nPagina 2\nPagina 3")
     })
 
-    it("refuses a PDF with more pages than the limit", async () => {
-      vi.spyOn(console, "error").mockImplementation(() => {})
+    it("refuses a PDF with more pages than the limit, logging one line and no stack trace", async () => {
+      const errors = vi.spyOn(console, "error").mockImplementation(() => {})
+      const warnings = vi.spyOn(console, "warn").mockImplementation(() => {})
       const path = join(dir, "four.pdf")
       await writeFile(path, buildPdf(4))
       process.env.PDF_MAX_PAGES = "3"
@@ -110,10 +111,24 @@ describe("processDocument", () => {
       const failure = await processDocument(path, "application/pdf", "four.pdf").catch((error) => error)
       expect(failure).toBeInstanceOf(DocumentLimitError)
       expect(failure.message).toBe("PDF has too many pages (limit 3)")
+
+      expect(errors).not.toHaveBeenCalled()
+      expect(warnings.mock.calls).toEqual([["Document refused: four.pdf: PDF has too many pages (limit 3)"]])
+    })
+
+    it("still logs the error of a PDF that cannot be parsed", async () => {
+      const errors = vi.spyOn(console, "error").mockImplementation(() => {})
+      const path = join(dir, "broken.pdf")
+      await writeFile(path, "%PDF-1.4\nnot really a PDF")
+
+      const failure = await processDocument(path, "application/pdf", "broken.pdf").catch((error) => error)
+      expect(failure).toBeInstanceOf(Error)
+      expect(failure).not.toBeInstanceOf(DocumentLimitError)
+      expect(errors).toHaveBeenCalledTimes(1)
     })
 
     it("gives up, and stops the parser, when extraction exceeds the time limit", async () => {
-      vi.spyOn(console, "error").mockImplementation(() => {})
+      vi.spyOn(console, "warn").mockImplementation(() => {})
       const path = join(dir, "slow.pdf")
       await writeFile(path, buildPdf(3000))
       process.env.PDF_TIMEOUT_SECONDS = "0.05"

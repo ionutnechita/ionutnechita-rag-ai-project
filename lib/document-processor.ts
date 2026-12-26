@@ -3,6 +3,9 @@ import { Worker } from "worker_threads"
 import * as xml2js from "xml2js"
 import { splitIntoChunks } from "./chunking"
 
+/** A document that is refused because it exceeds a processing limit. The message is shown to the user. */
+export class DocumentLimitError extends Error {}
+
 export interface ProcessedChunk {
   content: string
   metadata: {
@@ -42,13 +45,15 @@ export async function processDocument(filePath: string, mimeType: string, fileNa
       },
     }))
   } catch (error) {
-    console.error("Document processing error:", error)
+    if (error instanceof DocumentLimitError) {
+      // An expected refusal, not a fault: one line, no stack trace.
+      console.warn(`Document refused: ${fileName}: ${error.message}`)
+    } else {
+      console.error("Document processing error:", error)
+    }
     throw error
   }
 }
-
-/** A document that is refused because it exceeds a processing limit. The message is shown to the user. */
-export class DocumentLimitError extends Error {}
 
 const DEFAULT_PDF_MAX_PAGES = 1000
 const DEFAULT_PDF_TIMEOUT_SECONDS = 60
