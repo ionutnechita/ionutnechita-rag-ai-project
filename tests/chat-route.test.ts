@@ -190,6 +190,35 @@ describe("POST /api/chat", () => {
     )
   })
 
+  it("tells the page when the provider cut the answer off, and stores what there is of it", async () => {
+    for (const reason of ["length", "content-filter"] as const) {
+      const session = db.createChatSession()
+      state.model = new MockLanguageModelV4({
+        doStream: async () => ({
+          stream: simulateReadableStream({
+            chunks: [
+              ...answerChunks("Prima jumătate").slice(0, -1),
+              { ...finish, finishReason: { unified: reason, raw: undefined } },
+            ],
+          }),
+        }),
+      })
+
+      const response = await chat({ sessionId: session.id, messages: [{ role: "user", content: "Salut" }] })
+      const parser = createDataStreamParser()
+      expect([...parser.push(await response.text()), ...parser.flush()]).toEqual([
+        { type: "text", text: "Prima jumătate" },
+        { type: "cut-off", reason },
+      ])
+
+      await waitFor(() => db.getChatMessages(session.id).length === 2)
+      expect(stored(session.id)).toEqual([
+        ["user", "Salut"],
+        ["assistant", "Prima jumătate"],
+      ])
+    }
+  })
+
   it("puts the most similar chunks, with their file names, into the system prompt", async () => {
     await db.saveDocument({ id: "d1", name: "animale.txt", type: "text/plain", size: 1, path: "/x/animale.txt", chunks: 2 })
     const chunk = (index: number, content: string) => ({

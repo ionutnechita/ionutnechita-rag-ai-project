@@ -87,6 +87,13 @@ class ChatError extends Error {
   }
 }
 
+/** The notice shown under an answer that the provider ended early. */
+function cutOffMessage(reason: "length" | "content-filter"): string {
+  return reason === "length"
+    ? "Răspunsul de mai sus a fost întrerupt: a atins lungimea maximă permisă. Cere continuarea într-un mesaj nou."
+    : "Răspunsul de mai sus a fost întrerupt de filtrul de conținut al modelului AI și este incomplet."
+}
+
 function chatErrorMessage(error: unknown): string {
   switch (error instanceof ChatError ? error.code : undefined) {
     case "provider_not_configured":
@@ -334,12 +341,18 @@ export default function RAGChatbot() {
       const decoder = new TextDecoder()
       const parser = createDataStreamParser()
       let assistantContent = ""
+      let cutOff: "length" | "content-filter" | undefined
 
       const handleEvents = (events: DataStreamEvent[]) => {
         for (const event of events) {
           if (event.type === "error") {
             console.error("Chat stream error:", event.message)
             throw new ChatError("provider_error")
+          }
+
+          if (event.type === "cut-off") {
+            cutOff = event.reason
+            continue
           }
 
           assistantContent += event.text
@@ -371,6 +384,23 @@ export default function RAGChatbot() {
       // on screen; otherwise it is loaded with the chat when the user returns.
       if (activeSessionIdRef.current === sessionId) {
         setMessages((prev) => [...prev, { ...assistantMessage, content: assistantContent }])
+      }
+
+      // An answer the provider cut off is stored like any other, and nothing
+      // in the stored answer says so. The notice is therefore only shown for
+      // the answer that just arrived; reloading the messages would remove it.
+      if (cutOff) {
+        if (activeSessionIdRef.current === sessionId) {
+          const notice: Message = {
+            id: `notice_${Date.now()}`,
+            role: "assistant",
+            content: cutOffMessage(cutOff),
+            createdAt: new Date().toISOString(),
+            local: true,
+          }
+          setMessages((prev) => [...prev, notice])
+        }
+        return
       }
 
       // Reload messages to get the saved versions with proper IDs

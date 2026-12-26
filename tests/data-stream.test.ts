@@ -70,6 +70,23 @@ describe("createDataStreamParser", () => {
     ])
   })
 
+  it("reports an answer that the provider cut off, and no other way of ending", () => {
+    const ended = (finishReason: string) =>
+      'data: {"type":"text-delta","id":"text-1","delta":"Jumătate"}\n\n' +
+      'data: {"type":"text-end","id":"text-1"}\n\n' +
+      'data: {"type":"finish-step"}\n\n' +
+      `data: {"type":"finish","finishReason":"${finishReason}"}\n\n` +
+      "data: [DONE]\n\n"
+    const text: DataStreamEvent = { type: "text", text: "Jumătate" }
+
+    expect(parseAll([ended("length")])).toEqual([text, { type: "cut-off", reason: "length" }])
+    expect(parseAll([ended("content-filter")])).toEqual([text, { type: "cut-off", reason: "content-filter" }])
+    for (const reason of ["stop", "error", "other", "tool-calls"]) {
+      expect(parseAll([ended(reason)])).toEqual([text])
+    }
+    expect(parseAll(['data: {"type":"finish"}\n\n', 'data: {"type":"finish","finishReason":7}\n\n'])).toEqual([])
+  })
+
   it("accepts CRLF line ends, comments and data without a space, as Server-Sent Events allow", () => {
     const sse =
       ": keep-alive\r\n\r\n" +

@@ -1,12 +1,16 @@
-export type DataStreamEvent = { type: "text"; text: string } | { type: "error"; message: string }
+export type DataStreamEvent =
+  | { type: "text"; text: string }
+  | { type: "error"; message: string }
+  /** The provider ended the answer early: at its length limit, or because its content filter stepped in. */
+  | { type: "cut-off"; reason: "length" | "content-filter" }
 
 /**
  * Incremental parser for the AI SDK data stream protocol (UI message stream):
  * Server-Sent Events whose data is one JSON object each, e.g.
  * `data: {"type":"text-delta","id":"text-1","delta":"Hello"}` or
  * `data: {"type":"error","errorText":"..."}`, ended by `data: [DONE]`. The
- * other parts (start, text-start, finish, ...) are bookkeeping and ignored
- * here. Network chunks do not respect event boundaries, so an incomplete
+ * finish part matters only when its reason says the answer was cut off; the
+ * other parts (start, text-start, ...) are bookkeeping and ignored here. Network chunks do not respect event boundaries, so an incomplete
  * trailing event is kept until the rest arrives.
  */
 export function createDataStreamParser() {
@@ -28,12 +32,15 @@ export function createDataStreamParser() {
       if (typeof part !== "object" || part === null) {
         return null
       }
-      const { type, delta, errorText } = part as Record<string, unknown>
+      const { type, delta, errorText, finishReason } = part as Record<string, unknown>
       if (type === "text-delta" && typeof delta === "string") {
         return { type: "text", text: delta }
       }
       if (type === "error") {
         return { type: "error", message: typeof errorText === "string" ? errorText : "" }
+      }
+      if (type === "finish" && (finishReason === "length" || finishReason === "content-filter")) {
+        return { type: "cut-off", reason: finishReason }
       }
       return null
     } catch {
