@@ -105,7 +105,10 @@ export default function RAGChatbot() {
   const [currentSessionId, setCurrentSessionId] = useState<string | null>(null)
   const [messages, setMessages] = useState<Message[]>([])
   const [input, setInput] = useState("")
-  const [isLoading, setIsLoading] = useState(false)
+  // The sessions that are waiting for an answer. Kept per session: an answer
+  // on its way in one chat must not block the others or look pending there.
+  const [pendingSessionIds, setPendingSessionIds] = useState<ReadonlySet<string>>(new Set())
+  const isLoading = currentSessionId !== null && pendingSessionIds.has(currentSessionId)
   const [documents, setDocuments] = useState<Document[]>([])
   const [showUploadDialog, setShowUploadDialog] = useState(false)
   const scrollAreaRef = useRef<HTMLDivElement>(null)
@@ -296,7 +299,7 @@ export default function RAGChatbot() {
     // Add user message immediately
     setMessages((prev) => [...prev, userMessage])
     setInput("")
-    setIsLoading(true)
+    setPendingSessionIds((prev) => new Set(prev).add(sessionId))
 
     // Create assistant message placeholder
     const assistantMessageId = `msg_${Date.now() + 1}_${Math.random()}`
@@ -382,7 +385,11 @@ export default function RAGChatbot() {
         setMessages((prev) => [...prev, errorMessage])
       }
     } finally {
-      setIsLoading(false)
+      setPendingSessionIds((prev) => {
+        const next = new Set(prev)
+        next.delete(sessionId)
+        return next
+      })
     }
   }
 
