@@ -93,6 +93,8 @@ function chatErrorMessage(error: unknown): string {
       return "Cheia API pentru Gemini nu este configurată pe server (GOOGLE_GENERATIVE_AI_API_KEY)."
     case "provider_error":
       return "Modelul AI nu a putut răspunde. Verifică cheia API și conexiunea, apoi încearcă din nou."
+    case "empty_answer":
+      return "Modelul AI nu a dat niciun răspuns la această întrebare. Reformulează întrebarea și încearcă din nou."
     case "session_not_found":
       return "Această conversație nu mai există. Creează un chat nou."
     default:
@@ -358,6 +360,12 @@ export default function RAGChatbot() {
         }
         handleEvents(parser.push(decoder.decode()))
         handleEvents(parser.flush())
+      }
+
+      // The model may end without an error and without a word, for instance
+      // when the provider blocks the question. Say so instead of showing nothing.
+      if (assistantContent.trim().length === 0) {
+        throw new ChatError("empty_answer")
       }
 
       // Reload messages to get the saved versions with proper IDs
