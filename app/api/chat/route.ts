@@ -154,7 +154,12 @@ ${context}`
         if (result.finishReason === "error" || result.text.trim().length === 0) {
           return
         }
-        // The session may have been deleted while the answer was streaming.
+        // The session may have been deleted while the answer was streaming:
+        // there is nowhere to keep the answer, and nothing went wrong.
+        if (!getChatSession(sessionId)) {
+          console.log("Chat session was deleted, the answer is not saved")
+          return
+        }
         try {
           saveChatMessage({ sessionId, role: "assistant", content: result.text })
           console.log("Chat answer saved to database")

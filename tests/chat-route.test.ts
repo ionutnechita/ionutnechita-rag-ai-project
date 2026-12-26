@@ -412,6 +412,32 @@ describe("POST /api/chat", () => {
     errors.mockRestore()
   })
 
+  it("drops the answer without a word of error when its chat is deleted while it streams", async () => {
+    const errors = vi.spyOn(console, "error").mockImplementation(() => {})
+    const session = db.createChatSession()
+    state.model = new MockLanguageModelV4({
+      doStream: async () => ({
+        stream: simulateReadableStream({ chunks: answerChunks("Început ", "și sfârșit"), chunkDelayInMs: 40 }),
+      }),
+    })
+
+    const response = await chat({ sessionId: session.id, messages: [{ role: "user", content: "Salut" }] })
+    const reader = response.body!.getReader()
+    await reader.read()
+    // The user deletes the chat; the answer is still on its way.
+    expect(db.deleteChatSession(session.id)).toBe(true)
+    while (!(await reader.read()).done) {
+      // read to the end, as a browser that stays on the page does
+    }
+    await new Promise((resolve) => setTimeout(resolve, 100))
+
+    expect(db.getChatSession(session.id)).toBeNull()
+    expect(db.getChatMessages(session.id)).toEqual([])
+    // Deleting a chat is not a failure of the server.
+    expect(errors.mock.calls).toEqual([])
+    errors.mockRestore()
+  })
+
   it("does not store a question twice when it is retried after a failed answer", async () => {
     const errors = vi.spyOn(console, "error").mockImplementation(() => {})
     const session = db.createChatSession()
