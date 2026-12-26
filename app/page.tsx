@@ -560,10 +560,7 @@ export default function RAGChatbot() {
       <DocumentUploadDialog
         open={showUploadDialog}
         onOpenChange={setShowUploadDialog}
-        onUploadComplete={() => {
-          loadDocuments()
-          setShowUploadDialog(false)
-        }}
+        onUploadComplete={loadDocuments}
       />
     </div>
   )

@@ -57,8 +57,14 @@ export function DocumentUploadDialog({ open, onOpenChange, onUploadComplete }: D
           )
         }
 
-        // Start polling for progress updates
-        pollProgress(result.documents.map((d: Document) => d.id))
+        // Start polling for progress updates. A file that was refused is
+        // only ever named in this dialog, so the dialog must not close
+        // itself, as it does after an upload without failures, before the
+        // user has read about it.
+        pollProgress(
+          result.documents.map((d: Document) => d.id),
+          !result.failures?.length,
+        )
       } else {
         setUploadError(result?.error || `Încărcarea a eșuat (HTTP ${response.status})`)
       }
@@ -70,7 +76,7 @@ export function DocumentUploadDialog({ open, onOpenChange, onUploadComplete }: D
     }
   }
 
-  const pollProgress = (documentIds: string[]) => {
+  const pollProgress = (documentIds: string[], closeWhenDone: boolean) => {
     const interval = setInterval(async () => {
       try {
         const response = await fetch("/api/documents")
@@ -86,6 +92,9 @@ export function DocumentUploadDialog({ open, onOpenChange, onUploadComplete }: D
           if (allDone) {
             clearInterval(interval)
             onUploadComplete()
+            if (closeWhenDone) {
+              onOpenChange(false)
+            }
           }
         }
       } catch (error) {
