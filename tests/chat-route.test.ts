@@ -209,6 +209,30 @@ describe("POST /api/chat", () => {
     expect(stored(session.id)).toEqual([["user", "Salut"]])
   })
 
+  it("does not store the beginning of an answer that the provider broke off", async () => {
+    const errors = vi.spyOn(console, "error").mockImplementation(() => {})
+    const session = db.createChatSession()
+    state.model = new MockLanguageModelV1({
+      doStream: async () => ({
+        stream: simulateReadableStream({
+          chunks: [
+            { type: "text-delta" as const, textDelta: "Încep" },
+            { type: "error" as const, error: new Error("upstream detail") },
+          ],
+        }),
+        rawCall: { rawPrompt: null, rawSettings: {} },
+      }),
+    })
+
+    const response = await chat({ sessionId: session.id, messages: [{ role: "user", content: "Salut" }] })
+    expect(await readStream(response)).toEqual({ text: "Încep", errors: ["The AI provider is unavailable"] })
+    expect(errors).toHaveBeenCalled()
+    errors.mockRestore()
+
+    await new Promise((resolve) => setTimeout(resolve, 100))
+    expect(stored(session.id)).toEqual([["user", "Salut"]])
+  })
+
   it("stores the question before the model is called", async () => {
     const session = db.createChatSession()
     let storedAtCall: unknown

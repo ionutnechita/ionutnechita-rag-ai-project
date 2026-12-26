@@ -109,6 +109,11 @@ ${context}`
         console.error("Chat stream error:", error)
       },
       onFinish: async (result) => {
+        // An answer the provider broke off is shown to the user as an error,
+        // so its beginning is not kept as if it were the answer.
+        if (result.finishReason === "error" || result.text.trim().length === 0) {
+          return
+        }
         // The session may have been deleted while the answer was streaming.
         try {
           saveChatMessage({ sessionId, role: "assistant", content: result.text })
