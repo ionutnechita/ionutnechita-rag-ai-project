@@ -94,7 +94,7 @@ npm run typecheck   # verificarea tipurilor TypeScript
 npm test            # teste unitare și de rute (Vitest)
 ```
 
-Testele nu au nevoie de Ollama sau de o cheie Gemini: modelele sunt înlocuite cu simulări, iar baza de date și fișierele încărcate sunt create într-un director temporar.
+Testele nu au nevoie de Ollama sau de o cheie Gemini: modelele sunt înlocuite cu simulări, iar baza de date și fișierele încărcate sunt create într-un director temporar. O parte din testele rutei de chat (`tests/chat-route-google.test.ts`) rulează pachetul real al furnizorului Google și înlocuiesc doar rețeaua de sub el, cu răspunsuri scrise de mână în formatul API-ului Gemini; nicio cerere nu pleacă de pe mașină. Răspunsurile reale ale Gemini nu au fost încă verificate din acest depozit.
 
 ## 🛠 Utilizare
 
@@ -107,6 +107,7 @@ Testele nu au nevoie de Ollama sau de o cheie Gemini: modelele sunt înlocuite c
    - Scrie întrebarea ta în câmpul de chat
    - Apasă Enter sau butonul de trimitere
    - AI-ul va răspunde pe baza conținutului documentelor încărcate
+   - Un răspuns pe care modelul l-a încheiat înainte de vreme (limită de lungime, filtru de conținut, flux întrerupt) primește o notă sub el
 
 3. **Gestionează sesiunile**
    - Poți crea noi sesiuni de chat
@@ -136,7 +137,8 @@ Testele nu au nevoie de Ollama sau de o cheie Gemini: modelele sunt înlocuite c
 │   ├── similarity.ts          # Similaritatea cosinus și ordonarea rezultatelor
 │   ├── upload.ts              # Validarea fișierelor încărcate
 │   ├── chat-request.ts        # Validarea cererilor de chat
-│   ├── data-stream.ts         # Citirea răspunsului transmis în flux
+│   ├── data-stream.ts         # Interpretarea fluxului în care sosește răspunsul
+│   ├── answer-stream.ts       # Citirea unui răspuns până la capăt, pentru pagină
 │   └── ollama-client.ts       # Clientul pentru Ollama
 ├── scripts/init-database.sql  # Schema bazei de date, ca referință
 ├── tests/                     # Teste Vitest
