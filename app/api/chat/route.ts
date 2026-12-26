@@ -1,5 +1,5 @@
 import type { NextRequest } from "next/server"
-import { APICallError, streamText } from "ai"
+import { APICallError, createUIMessageStreamResponse, streamText, toUIMessageStream } from "ai"
 import { google } from "@ai-sdk/google"
 import {
   searchSimilarChunks,
@@ -102,13 +102,13 @@ ${context}`
 
     const result = streamText({
       model: google(AI_MODELS.GEMINI.CHAT),
-      system: systemPrompt,
+      instructions: systemPrompt,
       messages,
       abortSignal: req.signal,
       onError: ({ error }) => {
         console.error("Chat stream error:", error)
       },
-      onFinish: async (result) => {
+      onEnd: async (result) => {
         // An answer the provider broke off is shown to the user as an error,
         // so its beginning is not kept as if it were the answer.
         if (result.finishReason === "error" || result.text.trim().length === 0) {
@@ -124,7 +124,9 @@ ${context}`
       },
     })
 
-    return result.toDataStreamResponse({ getErrorMessage: describeProviderError })
+    return createUIMessageStreamResponse({
+      stream: toUIMessageStream({ stream: result.stream, onError: describeProviderError }),
+    })
   } catch (error) {
     console.error("Chat error:", error)
     return errorResponse(500, "internal_error", "Internal Server Error")

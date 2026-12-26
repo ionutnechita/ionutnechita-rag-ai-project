@@ -2,7 +2,7 @@ import { mkdtempSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { APICallError, simulateReadableStream } from "ai"
-import { MockLanguageModelV1 } from "ai/test"
+import { MockLanguageModelV4 } from "ai/test"
 import { NextRequest } from "next/server"
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest"
 import { createDataStreamParser } from "@/lib/data-stream"
@@ -26,23 +26,32 @@ let dir: string
 let db: typeof import("@/lib/database")
 let POST: typeof import("@/app/api/chat/route").POST
 
-type DoStream = NonNullable<ConstructorParameters<typeof MockLanguageModelV1>[0]>["doStream"]
+type DoStream = MockLanguageModelV4["doStream"]
+
+const finish = {
+  type: "finish" as const,
+  finishReason: { unified: "stop" as const, raw: undefined },
+  usage: {
+    inputTokens: { total: 1, noCache: 1, cacheRead: undefined, cacheWrite: undefined },
+    outputTokens: { total: 1, text: 1, reasoning: undefined },
+  },
+}
+
+/** What a provider streams for an answer made of the given pieces of text. */
+const answerChunks = (...deltas: string[]) => [
+  { type: "text-start" as const, id: "text-1" },
+  ...deltas.map((delta) => ({ type: "text-delta" as const, id: "text-1", delta })),
+  { type: "text-end" as const, id: "text-1" },
+  finish,
+]
 
 const answering = (...deltas: string[]) => {
   const calls: Array<{ prompt: unknown }> = []
   const doStream: DoStream = async (options) => {
     calls.push({ prompt: options.prompt })
-    return {
-      stream: simulateReadableStream({
-        chunks: [
-          ...deltas.map((textDelta) => ({ type: "text-delta" as const, textDelta })),
-          { type: "finish" as const, finishReason: "stop" as const, usage: { promptTokens: 1, completionTokens: 1 } },
-        ],
-      }),
-      rawCall: { rawPrompt: null, rawSettings: {} },
-    }
+    return { stream: simulateReadableStream({ chunks: answerChunks(...deltas) }) }
   }
-  state.model = new MockLanguageModelV1({ doStream })
+  state.model = new MockLanguageModelV4({ doStream })
   return calls
 }
 
@@ -57,7 +66,7 @@ const chat = (body: unknown, signal?: AbortSignal) =>
   )
 
 const failing = () => {
-  state.model = new MockLanguageModelV1({
+  state.model = new MockLanguageModelV4({
     doStream: async () => {
       throw new APICallError({
         message: "API key not valid: test-key",
@@ -150,7 +159,7 @@ describe("POST /api/chat", () => {
 
     const response = await chat({ sessionId: session.id, messages: [{ role: "user", content: "Ce scrie în raport?" }] })
     expect(response.status).toBe(200)
-    expect(response.headers.get("content-type")).toContain("text/plain")
+    expect(response.headers.get("content-type")).toContain("text/event-stream")
     expect(await readStream(response)).toEqual({ text: "Nu am informații.", errors: [] })
 
     expect(state.requestedModel).toBe("gemini-2.5-flash")
@@ -161,6 +170,24 @@ describe("POST /api/chat", () => {
       ["user", "Ce scrie în raport?"],
       ["assistant", "Nu am informații."],
     ])
+  })
+
+  it("answers in the wire format that the page's stream parser is written for", async () => {
+    answering("Conform ", 'fișierului "a.txt"\n')
+    const session = db.createChatSession()
+
+    const response = await chat({ sessionId: session.id, messages: [{ role: "user", content: "Salut" }] })
+    expect(await response.text()).toBe(
+      'data: {"type":"start"}\n\n' +
+        'data: {"type":"start-step"}\n\n' +
+        'data: {"type":"text-start","id":"text-1"}\n\n' +
+        'data: {"type":"text-delta","id":"text-1","delta":"Conform "}\n\n' +
+        'data: {"type":"text-delta","id":"text-1","delta":"fișierului \\"a.txt\\"\\n"}\n\n' +
+        'data: {"type":"text-end","id":"text-1"}\n\n' +
+        'data: {"type":"finish-step"}\n\n' +
+        'data: {"type":"finish","finishReason":"stop"}\n\n' +
+        "data: [DONE]\n\n",
+    )
   })
 
   it("puts the most similar chunks, with their file names, into the system prompt", async () => {
@@ -212,15 +239,15 @@ describe("POST /api/chat", () => {
   it("does not store the beginning of an answer that the provider broke off", async () => {
     const errors = vi.spyOn(console, "error").mockImplementation(() => {})
     const session = db.createChatSession()
-    state.model = new MockLanguageModelV1({
+    state.model = new MockLanguageModelV4({
       doStream: async () => ({
         stream: simulateReadableStream({
           chunks: [
-            { type: "text-delta" as const, textDelta: "Încep" },
+            { type: "text-start" as const, id: "text-1" },
+            { type: "text-delta" as const, id: "text-1", delta: "Încep" },
             { type: "error" as const, error: new Error("upstream detail") },
           ],
         }),
-        rawCall: { rawPrompt: null, rawSettings: {} },
       }),
     })
 
@@ -237,7 +264,7 @@ describe("POST /api/chat", () => {
     const session = db.createChatSession()
     let storedAtCall: unknown
     const calls = answering("Bună!")
-    const model = state.model as MockLanguageModelV1
+    const model = state.model as MockLanguageModelV4
     const doStream = model.doStream.bind(model)
     model.doStream = async (options) => {
       storedAtCall = stored(session.id)
@@ -252,17 +279,12 @@ describe("POST /api/chat", () => {
   it("keeps the question, and no partial answer, when the client aborts mid-answer", async () => {
     const errors = vi.spyOn(console, "error").mockImplementation(() => {})
     const session = db.createChatSession()
-    state.model = new MockLanguageModelV1({
+    state.model = new MockLanguageModelV4({
       doStream: async () => ({
         stream: simulateReadableStream({
-          chunks: [
-            { type: "text-delta" as const, textDelta: "Început " },
-            { type: "text-delta" as const, textDelta: "niciodată trimis" },
-            { type: "finish" as const, finishReason: "stop" as const, usage: { promptTokens: 1, completionTokens: 1 } },
-          ],
+          chunks: answerChunks("Început ", "niciodată trimis"),
           chunkDelayInMs: 300,
         }),
-        rawCall: { rawPrompt: null, rawSettings: {} },
       }),
     })
 

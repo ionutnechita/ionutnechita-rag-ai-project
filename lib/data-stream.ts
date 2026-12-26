@@ -1,49 +1,64 @@
 export type DataStreamEvent = { type: "text"; text: string } | { type: "error"; message: string }
 
 /**
- * Incremental parser for the AI SDK data stream protocol, where every line is
- * `<type>:<json>`: `0:"text delta"`, `3:"error message"`, plus bookkeeping
- * parts that are ignored here. Network chunks do not respect line boundaries,
- * so an incomplete trailing line is kept until the rest arrives.
+ * Incremental parser for the AI SDK data stream protocol (UI message stream):
+ * Server-Sent Events whose data is one JSON object each, e.g.
+ * `data: {"type":"text-delta","id":"text-1","delta":"Hello"}` or
+ * `data: {"type":"error","errorText":"..."}`, ended by `data: [DONE]`. The
+ * other parts (start, text-start, finish, ...) are bookkeeping and ignored
+ * here. Network chunks do not respect event boundaries, so an incomplete
+ * trailing event is kept until the rest arrives.
  */
 export function createDataStreamParser() {
   let pending = ""
 
-  const parseLine = (line: string): DataStreamEvent | null => {
-    const separator = line.indexOf(":")
-    if (separator <= 0) {
-      return null
-    }
-
-    const type = line.slice(0, separator)
-    if (type !== "0" && type !== "3") {
+  /** One event: the lines up to a blank line. Its data is the `data:` fields joined by newlines. */
+  const parseEvent = (block: string): DataStreamEvent | null => {
+    const data = block
+      .split("\n")
+      .filter((line) => line.startsWith("data:"))
+      .map((line) => line.slice(line.charAt(5) === " " ? 6 : 5))
+      .join("\n")
+    if (data.length === 0 || data === "[DONE]") {
       return null
     }
 
     try {
-      const value: unknown = JSON.parse(line.slice(separator + 1))
-      if (typeof value !== "string") {
+      const part: unknown = JSON.parse(data)
+      if (typeof part !== "object" || part === null) {
         return null
       }
-      return type === "0" ? { type: "text", text: value } : { type: "error", message: value }
+      const { type, delta, errorText } = part as Record<string, unknown>
+      if (type === "text-delta" && typeof delta === "string") {
+        return { type: "text", text: delta }
+      }
+      if (type === "error") {
+        return { type: "error", message: typeof errorText === "string" ? errorText : "" }
+      }
+      return null
     } catch {
       return null
     }
   }
 
-  const collect = (lines: string[]) =>
-    lines.map(parseLine).filter((event): event is DataStreamEvent => event !== null)
+  const collect = (blocks: string[]) =>
+    blocks.map(parseEvent).filter((event): event is DataStreamEvent => event !== null)
 
   return {
     /** Feeds decoded text and returns the events completed by it. */
     push(text: string): DataStreamEvent[] {
-      const lines = (pending + text).split("\n")
-      pending = lines.pop() ?? ""
-      return collect(lines)
+      // SSE allows CRLF, CR and LF line ends. A CR that ends a chunk may be
+      // half of a CRLF, so it waits for the next chunk.
+      const buffered = pending + text
+      const held = buffered.endsWith("\r") ? "\r" : ""
+      const normalized = buffered.slice(0, buffered.length - held.length).replace(/\r\n?/g, "\n")
+      const blocks = normalized.split("\n\n")
+      pending = (blocks.pop() ?? "") + held
+      return collect(blocks)
     },
-    /** Call once the stream has ended to handle a last line without a newline. */
+    /** Call once the stream has ended to handle a last event without a blank line after it. */
     flush(): DataStreamEvent[] {
-      const rest = pending
+      const rest = pending.replace(/\r\n?/g, "\n")
       pending = ""
       return collect([rest])
     },
