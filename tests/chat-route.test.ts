@@ -71,6 +71,8 @@ const failing = () => {
 
 const stored = (sessionId: string) => db.getChatMessages(sessionId).map((m) => [m.role, m.content])
 
+const history = (sessionId: string) => db.getChatMessages(sessionId).map((m) => ({ role: m.role, content: m.content }))
+
 const readStream = async (response: Response) => {
   const parser = createDataStreamParser()
   const events = [...parser.push(await response.text()), ...parser.flush()]
@@ -285,6 +287,44 @@ describe("POST /api/chat", () => {
     expect(stored(session.id)).toEqual([
       ["user", "Ce scrie în raport?"],
       ["assistant", "Acum merge."],
+    ])
+  })
+
+  it("sends the model alternating turns after a failed answer was followed by another question", async () => {
+    const errors = vi.spyOn(console, "error").mockImplementation(() => {})
+    const session = db.createChatSession()
+    const prompts = (calls: Array<{ prompt: unknown }>) =>
+      (calls[0].prompt as Array<{ role: string; content: unknown }>).slice(1).map((message) => [
+        message.role,
+        (message.content as Array<{ text: string }>).map((part) => part.text).join(""),
+      ])
+
+    failing()
+    await readStream(await chat({ sessionId: session.id, messages: [{ role: "user", content: "Prima" }] }))
+    errors.mockRestore()
+
+    // The stored conversation is what the client sends back: the first question has no answer.
+    let calls = answering("Răspuns la a doua.")
+    await readStream(await chat({ sessionId: session.id, messages: [...history(session.id), { role: "user", content: "A doua" }] }))
+    expect(prompts(calls)).toEqual([["user", "A doua"]])
+    await waitFor(() => db.getChatMessages(session.id).length === 3)
+    expect(stored(session.id)).toEqual([
+      ["user", "Prima"],
+      ["user", "A doua"],
+      ["assistant", "Răspuns la a doua."],
+    ])
+
+    calls = answering("Răspuns la a treia.")
+    await readStream(await chat({ sessionId: session.id, messages: [...history(session.id), { role: "user", content: "A treia" }] }))
+    expect(prompts(calls)).toEqual([
+      ["user", "A doua"],
+      ["assistant", "Răspuns la a doua."],
+      ["user", "A treia"],
+    ])
+    await waitFor(() => db.getChatMessages(session.id).length === 5)
+    expect(stored(session.id).slice(3)).toEqual([
+      ["user", "A treia"],
+      ["assistant", "Răspuns la a treia."],
     ])
   })
 

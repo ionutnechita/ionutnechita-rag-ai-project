@@ -64,7 +64,7 @@ export function parseChatRequest(body: unknown): ChatRequestResult {
   // the limits must not reject the history: a session that grew past them (or
   // holds one long answer) could never be continued. Older turns are dropped
   // and long ones shortened instead.
-  let history = parsed.slice(-MAX_CHAT_MESSAGES).map((message, index, kept) =>
+  let history = withoutUnansweredTurns(parsed).slice(-MAX_CHAT_MESSAGES).map((message, index, kept) =>
     index < kept.length - 1 && message.content.length > MAX_MESSAGE_LENGTH
       ? { ...message, content: message.content.slice(0, MAX_MESSAGE_LENGTH) }
       : message,
@@ -73,4 +73,15 @@ export function parseChatRequest(body: unknown): ChatRequestResult {
   history = history.slice(history.findIndex((message) => message.role === "user"))
 
   return { ok: true, request: { sessionId, messages: history, question: question.content } }
+}
+
+/**
+ * Keeps only the last turn of every run of turns with the same role, so that
+ * user and assistant turns alternate. A question whose answer failed stays in
+ * the stored conversation with no answer after it; sent along with the next
+ * question it would give the model two user turns in a row, which providers
+ * handle differently, and a question nobody is waiting on any more.
+ */
+function withoutUnansweredTurns(messages: ChatRequestMessage[]): ChatRequestMessage[] {
+  return messages.filter((message, index) => messages[index + 1]?.role !== message.role)
 }

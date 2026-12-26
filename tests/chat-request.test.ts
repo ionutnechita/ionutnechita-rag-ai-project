@@ -20,9 +20,29 @@ describe("parseChatRequest", () => {
   it("drops blank turns and unknown fields from the history", () => {
     const result = parseChatRequest({
       sessionId: "s1",
-      messages: [user("a"), assistant(""), { role: "user", content: "b", id: "x", extra: 1 }],
+      messages: [user("a"), assistant(""), assistant("x"), assistant("  "), { role: "user", content: "b", id: "x", extra: 1 }],
     })
-    expect(result.ok && result.request.messages).toEqual([user("a"), user("b")])
+    expect(result.ok && result.request.messages).toEqual([user("a"), assistant("x"), user("b")])
+  })
+
+  it("does not send a question that was never answered along with the next one", () => {
+    const result = parseChatRequest({
+      sessionId: "s1",
+      messages: [user("a"), assistant("A"), user("failed"), user("failed again"), assistant(" "), user("b")],
+    })
+    expect(result.ok && result.request).toEqual({
+      sessionId: "s1",
+      messages: [user("a"), assistant("A"), user("b")],
+      question: "b",
+    })
+  })
+
+  it("always produces alternating turns that start and end with the user", () => {
+    const result = parseChatRequest({
+      sessionId: "s1",
+      messages: [assistant("orphan"), assistant("orphan 2"), user("a"), user("a"), assistant("A"), assistant("A2"), user("b")],
+    })
+    expect(result.ok && result.request.messages).toEqual([user("a"), assistant("A2"), user("b")])
   })
 
   it("keeps a long conversation usable by sending only its most recent turns", () => {
