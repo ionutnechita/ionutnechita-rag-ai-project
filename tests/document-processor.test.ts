@@ -88,6 +88,7 @@ describe("processDocument", () => {
     afterEach(() => {
       delete process.env.PDF_MAX_PAGES
       delete process.env.PDF_TIMEOUT_SECONDS
+      delete process.env.PDF_WORKER_MEMORY_MB
       vi.restoreAllMocks()
     })
 
@@ -144,6 +145,24 @@ describe("processDocument", () => {
       await new Promise((resolve) => setTimeout(resolve, 300))
       const used = process.cpuUsage(before)
       expect((used.user + used.system) / 1000).toBeLessThan(150)
+    })
+
+    it("refuses a PDF that needs more memory than the parser may use, without stopping the server", async () => {
+      const errors = vi.spyOn(console, "error").mockImplementation(() => {})
+      vi.spyOn(console, "warn").mockImplementation(() => {})
+      const path = join(dir, "hungry.pdf")
+      await writeFile(path, buildPdf(3))
+      // Less than the PDF library itself needs.
+      process.env.PDF_WORKER_MEMORY_MB = "4"
+
+      const failure = await processDocument(path, "application/pdf", "hungry.pdf").catch((error) => error)
+      expect(failure).toBeInstanceOf(DocumentLimitError)
+      expect(failure.message).toBe("PDF needs too much memory to parse (limit 4 MB)")
+      expect(errors).not.toHaveBeenCalled()
+
+      // The next document is parsed as usual.
+      delete process.env.PDF_WORKER_MEMORY_MB
+      expect(await processDocument(path, "application/pdf", "hungry.pdf")).toHaveLength(1)
     })
 
     it("falls back to the defaults for unusable settings", async () => {

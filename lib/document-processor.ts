@@ -57,6 +57,8 @@ export async function processDocument(filePath: string, mimeType: string, fileNa
 
 const DEFAULT_PDF_MAX_PAGES = 1000
 const DEFAULT_PDF_TIMEOUT_SECONDS = 60
+const DEFAULT_PDF_MAX_CONCURRENT = 2
+const DEFAULT_PDF_WORKER_MEMORY_MB = 512
 
 function positiveNumber(value: string | undefined, fallback: number): number {
   const parsed = Number(value)
@@ -71,6 +73,43 @@ export function getPdfMaxPages(): number {
 /** Longest a PDF may take to parse: PDF_TIMEOUT_SECONDS from the environment, 60 by default. */
 export function getPdfTimeoutSeconds(): number {
   return positiveNumber(process.env.PDF_TIMEOUT_SECONDS, DEFAULT_PDF_TIMEOUT_SECONDS)
+}
+
+/** How many PDFs are parsed at the same time: PDF_MAX_CONCURRENT from the environment, 2 by default. */
+export function getPdfMaxConcurrent(): number {
+  return Math.max(1, Math.floor(positiveNumber(process.env.PDF_MAX_CONCURRENT, DEFAULT_PDF_MAX_CONCURRENT)))
+}
+
+/** Most heap memory one PDF parser may use, in megabytes: PDF_WORKER_MEMORY_MB from the environment, 512 by default. */
+export function getPdfWorkerMemoryMb(): number {
+  return Math.max(1, Math.floor(positiveNumber(process.env.PDF_WORKER_MEMORY_MB, DEFAULT_PDF_WORKER_MEMORY_MB)))
+}
+
+// Every PDF is parsed on a thread of its own, and uploads arrive
+// independently of each other, so without a limit the number of parsers, and
+// the memory they use together, grows with the number of uploads in flight.
+// At most getPdfMaxConcurrent() run at once; the others wait their turn.
+let activePdfExtractions = 0
+const waitingPdfExtractions: Array<() => void> = []
+
+async function withPdfExtractionSlot<T>(task: () => Promise<T>): Promise<T> {
+  if (activePdfExtractions >= getPdfMaxConcurrent()) {
+    // The slot is handed over by the extraction that ends, already counted.
+    await new Promise<void>((resolve) => waitingPdfExtractions.push(resolve))
+  } else {
+    activePdfExtractions++
+  }
+
+  try {
+    return await task()
+  } finally {
+    const next = waitingPdfExtractions.shift()
+    if (next) {
+      next()
+    } else {
+      activePdfExtractions--
+    }
+  }
 }
 
 // Runs in a worker thread. pdf.js parses on the thread that calls it and
@@ -94,10 +133,21 @@ const PDF_WORKER_SOURCE = `
 
 type PdfWorkerResult = { pages: number; text: string } | { error: string }
 
-async function extractPDFText(filePath: string): Promise<string> {
+function extractPDFText(filePath: string): Promise<string> {
+  // The time limit starts with the parsing, not with the wait for a free slot.
+  return withPdfExtractionSlot(() => parsePdfInWorker(filePath))
+}
+
+async function parsePdfInWorker(filePath: string): Promise<string> {
   const maxPages = getPdfMaxPages()
   const timeoutSeconds = getPdfTimeoutSeconds()
-  const worker = new Worker(PDF_WORKER_SOURCE, { eval: true, workerData: { filePath, maxPages } })
+  const memoryMb = getPdfWorkerMemoryMb()
+  // Beyond its memory limit the thread is ended; the server keeps running.
+  const worker = new Worker(PDF_WORKER_SOURCE, {
+    eval: true,
+    workerData: { filePath, maxPages },
+    resourceLimits: { maxOldGenerationSizeMb: memoryMb },
+  })
 
   let timer: ReturnType<typeof setTimeout> | undefined
   try {
@@ -118,6 +168,11 @@ async function extractPDFText(filePath: string): Promise<string> {
       throw new DocumentLimitError(`PDF has too many pages (limit ${maxPages})`)
     }
     return result.text
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException | null)?.code === "ERR_WORKER_OUT_OF_MEMORY") {
+      throw new DocumentLimitError(`PDF needs too much memory to parse (limit ${memoryMb} MB)`)
+    }
+    throw error
   } finally {
     clearTimeout(timer)
     // Ends the thread even in the middle of parsing; nothing is left running.

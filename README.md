@@ -53,6 +53,8 @@ Nu este nevoie de un server de baze de date: aplicația folosește un fișier SQ
    | `MAX_UPLOAD_MB` | nu | `10` | Dimensiunea maximă a unui fișier încărcat, în MB |
    | `PDF_MAX_PAGES` | nu | `1000` | Numărul maxim de pagini al unui PDF; cele mai lungi sunt respinse |
    | `PDF_TIMEOUT_SECONDS` | nu | `60` | Timpul maxim, în secunde, pentru extragerea textului dintr-un PDF; la depășire, PDF-ul este respins |
+   | `PDF_MAX_CONCURRENT` | nu | `2` | Câte PDF-uri sunt analizate în același timp; celelalte încărcări așteaptă la rând, nu eșuează |
+   | `PDF_WORKER_MEMORY_MB` | nu | `512` | Memoria maximă (heap), în MB, pentru analiza unui PDF; la depășire, PDF-ul este respins |
    | `RAG_DB_PATH` | nu | `data/rag.db` | Calea fișierului SQLite |
    | `RAG_UPLOAD_DIR` | nu | `uploads` | Directorul în care sunt păstrate fișierele încărcate |
 
