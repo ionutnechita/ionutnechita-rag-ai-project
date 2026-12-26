@@ -14,6 +14,7 @@ import { DocumentUploadDialog } from "@/components/document-upload-dialog"
 import { DocumentSidebarList } from "@/components/document-sidebar-list"
 import { ChatSessionItem } from "@/components/chat-session-item"
 import { createDataStreamParser, type DataStreamEvent } from "@/lib/data-stream"
+import { toRequestMessages } from "@/lib/chat-history"
 
 interface ChatSession {
   id: string
@@ -27,6 +28,8 @@ interface Message {
   role: "user" | "assistant"
   content: string
   createdAt?: string
+  /** An error notice written by this page; never sent to the server. */
+  local?: boolean
 }
 
 interface StoredMessage {
@@ -279,6 +282,8 @@ export default function RAGChatbot() {
     e.preventDefault()
     if (!input.trim() || isLoading || !currentSessionId) return
 
+    const sessionId = currentSessionId
+
     const userMessage: Message = {
       id: `msg_${Date.now()}_${Math.random()}`,
       role: "user",
@@ -307,11 +312,8 @@ export default function RAGChatbot() {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          sessionId: currentSessionId,
-          messages: [...messages, userMessage].map((msg) => ({
-            role: msg.role,
-            content: msg.content,
-          })),
+          sessionId,
+          messages: toRequestMessages([...messages, userMessage]),
         }),
       })
 
@@ -357,7 +359,7 @@ export default function RAGChatbot() {
       // The user may switch sessions before this runs: it must not put this
       // session's messages into the other one.
       setTimeout(() => {
-        void reloadMessages(currentSessionId)
+        void reloadMessages(sessionId)
       }, 500)
     } catch (error) {
       console.error("Chat error:", error)
@@ -371,6 +373,7 @@ export default function RAGChatbot() {
         role: "assistant",
         content: chatErrorMessage(error),
         createdAt: new Date().toISOString(),
+        local: true,
       }
       setMessages((prev) => [...prev, errorMessage])
     } finally {
