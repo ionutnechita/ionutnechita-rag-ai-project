@@ -254,6 +254,13 @@ export async function saveEmbeddings(
     try {
       console.log(`Creating embedding for chunk ${i + 1}/${chunks.length}...`)
       const embedding = await embed(chunk.content)
+      // Creating an embedding takes a while, and the document may have been
+      // deleted meanwhile. Storing a chunk for it would be refused; that is
+      // the end of the work, not a failure of it.
+      if (!getDocumentById(documentId)) {
+        console.log(`Document ${documentId} was deleted, stopping embedding creation`)
+        return
+      }
       const embeddingBuffer = embeddingToBuffer(embedding)
 
       stmt.run(
@@ -272,6 +279,10 @@ export async function saveEmbeddings(
       await updateDocumentProgress(documentId, progress)
       console.log(`Progress: ${progress}% (${processedChunks}/${chunks.length})`)
     } catch (error) {
+      if (!getDocumentById(documentId)) {
+        console.log(`Document ${documentId} was deleted, stopping embedding creation`)
+        return
+      }
       console.error(`Failed to create embedding for chunk ${i}:`, error)
       const errorRate = (i + 1 - processedChunks) / (i + 1)
       if (errorRate > 0.5) {

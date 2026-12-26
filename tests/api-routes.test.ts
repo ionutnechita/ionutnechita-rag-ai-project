@@ -291,6 +291,45 @@ describe("upload and document routes", () => {
     await embedded(body.documents)
   })
 
+  it("stops quietly when a document is deleted while its embeddings are being created", async () => {
+    const { POST } = await import("@/app/api/upload/route")
+    const { DELETE } = await import("@/app/api/documents/[documentId]/route")
+    const { createEmbedding } = await import("@/lib/ollama-client")
+    const errors = vi.spyOn(console, "error").mockImplementation(() => {})
+
+    // The embedding model answers only when the test lets it.
+    let answer = () => {}
+    let asked = 0
+    vi.mocked(createEmbedding).mockImplementation(async (text: string) => {
+      asked++
+      await new Promise<void>((resolve) => (answer = resolve))
+      return [text.length, 1, 0]
+    })
+
+    try {
+      const paragraphs = Array.from({ length: 40 }, (_, i) => `Paragraful ${i}. ${"Text de umplutură. ".repeat(40)}`)
+      const response = await POST(uploadRequest([{ name: "lung.txt", content: paragraphs.join("\n\n") }]))
+      const [document] = (await response.json()).documents
+      expect(document.chunks).toBeGreaterThan(1)
+      await waitFor(() => asked === 1)
+
+      const deleted = await DELETE(jsonRequest("DELETE"), params({ documentId: document.id }))
+      expect(deleted.status).toBe(200)
+      answer()
+      await new Promise((resolve) => setTimeout(resolve, 50))
+
+      // No further chunk is sent to the model, nothing is left behind and nothing is reported as failed.
+      expect(asked).toBe(1)
+      expect(readdirSync(uploadDir)).toEqual([])
+      expect(db.getAllDocuments()).toEqual([])
+      expect(await db.searchSimilarChunks("Paragraful", 5)).toEqual([])
+      expect(errors.mock.calls).toEqual([])
+    } finally {
+      vi.mocked(createEmbedding).mockImplementation(async (text: string) => [text.length, 1, 0])
+      errors.mockRestore()
+    }
+  })
+
   it("answers 422 for a PDF with too many pages and removes it", async () => {
     const { POST } = await import("@/app/api/upload/route")
     const errors = vi.spyOn(console, "error").mockImplementation(() => {})

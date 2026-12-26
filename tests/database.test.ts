@@ -224,12 +224,18 @@ describe("documents and search", () => {
       await db.deleteDocument("doc-gone")
       return embed(text)
     }
+    // Deleting a document is not a failure: nothing is logged as an error
+    // and the background task ends normally.
+    const errors = vi.spyOn(console, "error").mockImplementation(() => {})
     await db.saveEmbeddings(
       "doc-gone",
       [chunk("doc-gone.txt", 0, 3, "a"), chunk("doc-gone.txt", 1, 3, "b"), chunk("doc-gone.txt", 2, 3, "c")],
       deletingEmbed,
-    ).catch(() => {})
+    )
+    const logged = errors.mock.calls.length
+    errors.mockRestore()
 
+    expect(logged).toBe(0)
     expect(calls).toEqual(["a"])
     expect(raw("SELECT id FROM embeddings WHERE document_id = ?", "doc-gone")).toEqual([])
   })
