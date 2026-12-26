@@ -1,5 +1,5 @@
 import type { NextRequest } from "next/server"
-import { APICallError, createUIMessageStreamResponse, streamText, toUIMessageStream } from "ai"
+import { APICallError, RetryError, createUIMessageStreamResponse, streamText, toUIMessageStream } from "ai"
 import { google } from "@ai-sdk/google"
 import {
   searchSimilarChunks,
@@ -49,9 +49,12 @@ function buildContext(relevantChunks: SimilarChunk[]): string {
 
 /** What the client is told when the model fails mid-stream. Details stay in the server log. */
 function describeProviderError(error: unknown): string {
+  // A request that was tried again and kept failing, such as one over the
+  // quota (429), arrives wrapped around the error of the last attempt.
+  const cause = RetryError.isInstance(error) ? error.lastError : error
   // A response that started well and then broke off also carries a status (200).
-  if (APICallError.isInstance(error) && error.statusCode && error.statusCode >= 400) {
-    return `The AI provider rejected the request (HTTP ${error.statusCode})`
+  if (APICallError.isInstance(cause) && cause.statusCode && cause.statusCode >= 400) {
+    return `The AI provider rejected the request (HTTP ${cause.statusCode})`
   }
   return "The AI provider is unavailable"
 }

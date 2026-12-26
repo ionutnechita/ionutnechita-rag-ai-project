@@ -265,6 +265,41 @@ describe("POST /api/chat", () => {
     expect(stored(session.id)).toEqual([["user", "Salut"]])
   })
 
+  it("names the status of a request the provider kept rejecting after retries", async () => {
+    const errors = vi.spyOn(console, "error").mockImplementation(() => {})
+    const session = db.createChatSession()
+    let attempts = 0
+    state.model = new MockLanguageModelV4({
+      doStream: async () => {
+        attempts++
+        // Out of quota: an error the SDK retries, then reports wrapped in a RetryError.
+        throw new APICallError({
+          message: "Quota exceeded for key test-key",
+          url: "https://generativelanguage.googleapis.com/",
+          requestBodyValues: {},
+          statusCode: 429,
+          isRetryable: true,
+        })
+      },
+    })
+
+    vi.useFakeTimers({ toFake: ["setTimeout"] })
+    try {
+      const response = await chat({ sessionId: session.id, messages: [{ role: "user", content: "Salut" }] })
+      const body = response.text()
+      for (let i = 0; i < 20; i++) await vi.advanceTimersByTimeAsync(1000)
+      expect(await body).not.toContain("test-key")
+      const parser = createDataStreamParser()
+      expect([...parser.push(await body), ...parser.flush()]).toEqual([
+        { type: "error", message: "The AI provider rejected the request (HTTP 429)" },
+      ])
+    } finally {
+      vi.useRealTimers()
+    }
+    expect(attempts).toBeGreaterThan(1)
+    errors.mockRestore()
+  })
+
   it("does not store the beginning of an answer that the provider broke off", async () => {
     const errors = vi.spyOn(console, "error").mockImplementation(() => {})
     const session = db.createChatSession()
