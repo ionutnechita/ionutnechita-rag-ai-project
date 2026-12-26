@@ -49,10 +49,47 @@ function buildContext(relevantChunks: SimilarChunk[]): string {
 
 /** What the client is told when the model fails mid-stream. Details stay in the server log. */
 function describeProviderError(error: unknown): string {
-  if (APICallError.isInstance(error) && error.statusCode) {
+  // A response that started well and then broke off also carries a status (200).
+  if (APICallError.isInstance(error) && error.statusCode && error.statusCode >= 400) {
     return `The AI provider rejected the request (HTTP ${error.statusCode})`
   }
   return "The AI provider is unavailable"
+}
+
+/**
+ * A provider connection that is lost mid-answer does not arrive as an error
+ * part: reading the stream throws. Left alone, that breaks the response off
+ * with nothing in the server log. It is logged and reported to the client
+ * like every other provider failure instead.
+ */
+function reportingBrokenStream<CHUNK>(
+  stream: ReadableStream<CHUNK>,
+  signal: AbortSignal,
+  toErrorChunk: (error: unknown) => CHUNK,
+): ReadableStream<CHUNK> {
+  const reader = stream.getReader()
+  return new ReadableStream<CHUNK>({
+    async pull(controller) {
+      try {
+        const { done, value } = await reader.read()
+        if (done) {
+          controller.close()
+        } else {
+          controller.enqueue(value)
+        }
+      } catch (error) {
+        // A client that went away is not a provider failure.
+        if (!signal.aborted) {
+          console.error("Chat stream error:", error)
+          controller.enqueue(toErrorChunk(error))
+        }
+        controller.close()
+      }
+    },
+    cancel(reason) {
+      return reader.cancel(reason)
+    },
+  })
 }
 
 export async function POST(req: NextRequest) {
@@ -125,7 +162,11 @@ ${context}`
     })
 
     return createUIMessageStreamResponse({
-      stream: toUIMessageStream({ stream: result.stream, onError: describeProviderError }),
+      stream: reportingBrokenStream(
+        toUIMessageStream({ stream: result.stream, onError: describeProviderError }),
+        req.signal,
+        (error) => ({ type: "error", errorText: describeProviderError(error) }),
+      ),
     })
   } catch (error) {
     console.error("Chat error:", error)

@@ -260,6 +260,43 @@ describe("POST /api/chat", () => {
     expect(stored(session.id)).toEqual([["user", "Salut"]])
   })
 
+  it("reports a provider connection that breaks mid-answer as an error event, and logs it", async () => {
+    const errors = vi.spyOn(console, "error").mockImplementation(() => {})
+    const session = db.createChatSession()
+    // A lost connection does not arrive as an error part: reading the provider's stream throws.
+    state.model = new MockLanguageModelV4({
+      doStream: async () => ({
+        stream: new ReadableStream({
+          start(controller) {
+            controller.enqueue({ type: "text-start" as const, id: "text-1" })
+            controller.enqueue({ type: "text-delta" as const, id: "text-1", delta: "Încep" })
+            // What the provider packages throw for a response that started well (HTTP 200).
+            const broken = new APICallError({
+              message: "Failed to process successful response",
+              url: "https://generativelanguage.googleapis.com/",
+              requestBodyValues: {},
+              statusCode: 200,
+              cause: new Error("socket hang up: test-key"),
+            })
+            setTimeout(() => controller.error(broken), 20)
+          },
+        }),
+      }),
+    })
+
+    const response = await chat({ sessionId: session.id, messages: [{ role: "user", content: "Salut" }] })
+    const body = await response.text()
+    expect(body).not.toContain("test-key")
+    const parser = createDataStreamParser()
+    const events = [...parser.push(body), ...parser.flush()]
+    expect(events.at(-1)).toEqual({ type: "error", message: "The AI provider is unavailable" })
+    expect(errors).toHaveBeenCalled()
+    errors.mockRestore()
+
+    await new Promise((resolve) => setTimeout(resolve, 100))
+    expect(stored(session.id)).toEqual([["user", "Salut"]])
+  })
+
   it("stores the question before the model is called", async () => {
     const session = db.createChatSession()
     let storedAtCall: unknown
