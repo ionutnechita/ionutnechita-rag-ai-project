@@ -13,7 +13,7 @@ import { GeminiStatus } from "@/components/gemini-status"
 import { DocumentUploadDialog } from "@/components/document-upload-dialog"
 import { DocumentSidebarList } from "@/components/document-sidebar-list"
 import { ChatSessionItem } from "@/components/chat-session-item"
-import { createDataStreamParser, type DataStreamEvent } from "@/lib/data-stream"
+import { createDataStreamParser, type CutOffReason, type DataStreamEvent } from "@/lib/data-stream"
 import { toRequestMessages } from "@/lib/chat-history"
 
 interface ChatSession {
@@ -88,10 +88,15 @@ class ChatError extends Error {
 }
 
 /** The notice shown under an answer that the provider ended early. */
-function cutOffMessage(reason: "length" | "content-filter"): string {
-  return reason === "length"
-    ? "Răspunsul de mai sus a fost întrerupt: a atins lungimea maximă permisă. Cere continuarea într-un mesaj nou."
-    : "Răspunsul de mai sus a fost întrerupt de filtrul de conținut al modelului AI și este incomplet."
+function cutOffMessage(reason: CutOffReason): string {
+  switch (reason) {
+    case "length":
+      return "Răspunsul de mai sus a fost întrerupt: a atins lungimea maximă permisă. Cere continuarea într-un mesaj nou."
+    case "content-filter":
+      return "Răspunsul de mai sus a fost întrerupt de filtrul de conținut al modelului AI și este incomplet."
+    case "interrupted":
+      return "Răspunsul de mai sus s-a oprit înainte ca modelul AI să îl termine și poate fi incomplet. Pune întrebarea din nou pentru un răspuns întreg."
+  }
 }
 
 function chatErrorMessage(error: unknown): string {
@@ -353,7 +358,7 @@ export default function RAGChatbot() {
       const decoder = new TextDecoder()
       const parser = createDataStreamParser()
       let assistantContent = ""
-      let cutOff: "length" | "content-filter" | undefined
+      let cutOff: CutOffReason | undefined
 
       const handleEvents = (events: DataStreamEvent[]) => {
         for (const event of events) {

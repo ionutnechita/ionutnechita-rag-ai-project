@@ -194,6 +194,23 @@ describe("POST /api/chat through the Google provider", () => {
     ])
   })
 
+  it("reports an answer as cut off when Gemini's stream ends without saying the answer is finished", async () => {
+    const session = db.createChatSession()
+    // The connection closes in an orderly way, but no event carries a finishReason.
+    respond = () => streamed(candidate("Jumătate de"))
+
+    expect(await events(await ask(session.id))).toEqual([
+      { type: "text", text: "Jumătate de" },
+      { type: "cut-off", reason: "interrupted" },
+    ])
+    // Kept like every answer that was cut off: it may be all but complete.
+    await settle()
+    expect(stored(session.id)).toEqual([
+      ["user", "Salut"],
+      ["assistant", "Jumătate de"],
+    ])
+  })
+
   it("says nothing was answered, and stores nothing, when Gemini blocks the question", async () => {
     const session = db.createChatSession()
     respond = () => streamed({ promptFeedback: { blockReason: "SAFETY" }, usageMetadata })

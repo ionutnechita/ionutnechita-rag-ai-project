@@ -1,8 +1,17 @@
+/**
+ * Why an answer ended before it was complete: at the provider's length
+ * limit, because its content filter stepped in, or because its stream ended
+ * without ever saying that the answer was finished.
+ */
+export type CutOffReason = "length" | "content-filter" | "interrupted"
+
+const CUT_OFF_REASONS: readonly unknown[] = ["length", "content-filter", "interrupted"] satisfies CutOffReason[]
+
 export type DataStreamEvent =
   | { type: "text"; text: string }
   | { type: "error"; message: string }
-  /** The provider ended the answer early: at its length limit, or because its content filter stepped in. */
-  | { type: "cut-off"; reason: "length" | "content-filter" }
+  /** The provider ended the answer early. */
+  | { type: "cut-off"; reason: CutOffReason }
 
 /**
  * Incremental parser for the AI SDK data stream protocol (UI message stream):
@@ -10,8 +19,9 @@ export type DataStreamEvent =
  * `data: {"type":"text-delta","id":"text-1","delta":"Hello"}` or
  * `data: {"type":"error","errorText":"..."}`, ended by `data: [DONE]`. The
  * finish part matters only when its reason says the answer was cut off; the
- * other parts (start, text-start, ...) are bookkeeping and ignored here. Network chunks do not respect event boundaries, so an incomplete
- * trailing event is kept until the rest arrives.
+ * other parts (start, text-start, ...) are bookkeeping and ignored here.
+ * Network chunks do not respect event boundaries, so an incomplete trailing
+ * event is kept until the rest arrives.
  */
 export function createDataStreamParser() {
   let pending = ""
@@ -39,8 +49,8 @@ export function createDataStreamParser() {
       if (type === "error") {
         return { type: "error", message: typeof errorText === "string" ? errorText : "" }
       }
-      if (type === "finish" && (finishReason === "length" || finishReason === "content-filter")) {
-        return { type: "cut-off", reason: finishReason }
+      if (type === "finish" && CUT_OFF_REASONS.includes(finishReason)) {
+        return { type: "cut-off", reason: finishReason as CutOffReason }
       }
       return null
     } catch {

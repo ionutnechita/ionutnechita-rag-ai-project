@@ -81,6 +81,8 @@ describe("createDataStreamParser", () => {
 
     expect(parseAll([ended("length")])).toEqual([text, { type: "cut-off", reason: "length" }])
     expect(parseAll([ended("content-filter")])).toEqual([text, { type: "cut-off", reason: "content-filter" }])
+    // The provider's stream ended in an orderly way but never said the answer was complete.
+    expect(parseAll([ended("interrupted")])).toEqual([text, { type: "cut-off", reason: "interrupted" }])
     for (const reason of ["stop", "error", "other", "tool-calls"]) {
       expect(parseAll([ended(reason)])).toEqual([text])
     }
