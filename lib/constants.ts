@@ -2,7 +2,6 @@
 export const AI_MODELS = {
   GEMINI: {
     CHAT: "gemini-2.5-flash",
-    EMBEDDING: "gemini-embedding-exp-03-07", // For future use if needed
   },
   OLLAMA: {
     EMBEDDING: "nomic-embed-text",
