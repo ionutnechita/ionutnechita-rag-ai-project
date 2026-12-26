@@ -291,6 +291,29 @@ describe("upload and document routes", () => {
     await embedded(body.documents)
   })
 
+  it("refuses a PDF without text, such as a scan, and one that cannot be parsed, and removes both", async () => {
+    const { POST } = await import("@/app/api/upload/route")
+    const errors = vi.spyOn(console, "error").mockImplementation(() => {})
+    // The same pages as buildPdf writes, with nothing drawn on them.
+    const scan = Buffer.from(buildPdf(2).toString("latin1").replace(/\(Pagina \d\)/g, "()       "), "latin1")
+    const broken = Buffer.from("%PDF-1.4\nnot really a PDF\n%%EOF\n", "latin1")
+
+    const response = await POST(
+      uploadRequest([
+        { name: "scan.pdf", content: scan, type: "application/pdf" },
+        { name: "stricat.pdf", content: broken, type: "application/pdf" },
+      ]),
+    )
+    expect(response.status).toBe(422)
+    expect((await response.json()).failures).toEqual([
+      { name: "scan.pdf", error: "No text could be extracted" },
+      { name: "stricat.pdf", error: "Failed to process file" },
+    ])
+    expect(readdirSync(uploadDir)).toEqual([])
+    expect(db.getAllDocuments()).toEqual([])
+    errors.mockRestore()
+  })
+
   it("stops quietly when a document is deleted while its embeddings are being created", async () => {
     const { POST } = await import("@/app/api/upload/route")
     const { DELETE } = await import("@/app/api/documents/[documentId]/route")
