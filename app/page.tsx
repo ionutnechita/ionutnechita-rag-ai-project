@@ -225,6 +225,15 @@ export default function RAGChatbot() {
     }
   }, [messages, streamingAnswer])
 
+  const selectChat = (sessionId: string) => {
+    if (sessionId === currentSessionId) return
+    // The messages of the chat being left go off screen at once, not when
+    // those of the new one have arrived: until then they would be shown
+    // under the wrong chat, and sent along with a question asked there.
+    setMessages([])
+    setCurrentSessionId(sessionId)
+  }
+
   const createNewChat = async () => {
     try {
       const response = await fetch("/api/chat-sessions", {
@@ -436,7 +445,7 @@ export default function RAGChatbot() {
                     key={session.id}
                     session={session}
                     isActive={currentSessionId === session.id}
-                    onSelect={() => setCurrentSessionId(session.id)}
+                    onSelect={() => selectChat(session.id)}
                     onDelete={(e) => deleteChat(session.id, e)}
                     onRename={(newTitle) => renameChat(session.id, newTitle)}
                   />
