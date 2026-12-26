@@ -107,10 +107,13 @@ export default function RAGChatbot() {
   const [currentSessionId, setCurrentSessionId] = useState<string | null>(null)
   const [messages, setMessages] = useState<Message[]>([])
   const [input, setInput] = useState("")
-  // The sessions that are waiting for an answer. Kept per session: an answer
-  // on its way in one chat must not block the others or look pending there.
-  const [pendingSessionIds, setPendingSessionIds] = useState<ReadonlySet<string>>(new Set())
-  const isLoading = currentSessionId !== null && pendingSessionIds.has(currentSessionId)
+  // The answers that are on their way, by session, with the text received so
+  // far. Kept per session and apart from the stored messages: an answer on
+  // its way in one chat must not block the others or look pending there, and
+  // it must still be on screen, and growing, when the user comes back to it.
+  const [streamingAnswers, setStreamingAnswers] = useState<Readonly<Record<string, Message>>>({})
+  const streamingAnswer = currentSessionId !== null ? streamingAnswers[currentSessionId] : undefined
+  const isLoading = streamingAnswer !== undefined
   const [documents, setDocuments] = useState<Document[]>([])
   const [showUploadDialog, setShowUploadDialog] = useState(false)
   const scrollAreaRef = useRef<HTMLDivElement>(null)
@@ -202,7 +205,7 @@ export default function RAGChatbot() {
         scrollContainer.scrollTop = scrollContainer.scrollHeight
       }
     }
-  }, [messages])
+  }, [messages, streamingAnswer])
 
   const createNewChat = async () => {
     try {
@@ -301,18 +304,16 @@ export default function RAGChatbot() {
     // Add user message immediately
     setMessages((prev) => [...prev, userMessage])
     setInput("")
-    setPendingSessionIds((prev) => new Set(prev).add(sessionId))
 
-    // Create assistant message placeholder
-    const assistantMessageId = `msg_${Date.now() + 1}_${Math.random()}`
+    // The answer starts empty and is filled in as it arrives
     const assistantMessage: Message = {
-      id: assistantMessageId,
+      id: `msg_${Date.now() + 1}_${Math.random()}`,
       role: "assistant",
       content: "",
       createdAt: new Date().toISOString(),
     }
 
-    setMessages((prev) => [...prev, assistantMessage])
+    setStreamingAnswers((prev) => ({ ...prev, [sessionId]: assistantMessage }))
 
     try {
       const response = await fetch("/api/chat", {
@@ -346,9 +347,7 @@ export default function RAGChatbot() {
 
         if (events.length > 0) {
           // Update the assistant message in real-time
-          setMessages((prev) =>
-            prev.map((msg) => (msg.id === assistantMessageId ? { ...msg, content: assistantContent } : msg)),
-          )
+          setStreamingAnswers((prev) => ({ ...prev, [sessionId]: { ...assistantMessage, content: assistantContent } }))
         }
       }
 
@@ -368,6 +367,12 @@ export default function RAGChatbot() {
         throw new ChatError("empty_answer")
       }
 
+      // The finished answer joins the messages of its chat, if that chat is
+      // on screen; otherwise it is loaded with the chat when the user returns.
+      if (activeSessionIdRef.current === sessionId) {
+        setMessages((prev) => [...prev, { ...assistantMessage, content: assistantContent }])
+      }
+
       // Reload messages to get the saved versions with proper IDs
       // The user may switch sessions before this runs: it must not put this
       // session's messages into the other one.
@@ -376,9 +381,6 @@ export default function RAGChatbot() {
       }, 500)
     } catch (error) {
       console.error("Chat error:", error)
-
-      // Remove the failed assistant message
-      setMessages((prev) => prev.filter((msg) => msg.id !== assistantMessageId))
 
       // The error belongs to the session that asked. If another session is
       // on screen now, it must not appear there as if that chat had failed.
@@ -393,9 +395,10 @@ export default function RAGChatbot() {
         setMessages((prev) => [...prev, errorMessage])
       }
     } finally {
-      setPendingSessionIds((prev) => {
-        const next = new Set(prev)
-        next.delete(sessionId)
+      // Whatever was received of a failed answer goes away with it.
+      setStreamingAnswers((prev) => {
+        const next = { ...prev }
+        delete next[sessionId]
         return next
       })
     }
@@ -474,7 +477,7 @@ export default function RAGChatbot() {
         {/* Messages Area */}
         <ScrollArea ref={scrollAreaRef} className="flex-1 bg-white">
           <div className="max-w-4xl mx-auto px-6 py-8">
-            {messages.length === 0 ? (
+            {messages.length === 0 && !streamingAnswer ? (
               <div className="flex flex-col items-center justify-center py-12 text-center">
                 <div className="p-4 bg-gray-100 rounded-full mb-6">
                   <Bot className="h-12 w-12 text-gray-600" />
@@ -508,6 +511,7 @@ export default function RAGChatbot() {
                 {messages.map((message) => (
                   <ChatMessage key={message.id} message={message} />
                 ))}
+                {streamingAnswer && <ChatMessage key={streamingAnswer.id} message={streamingAnswer} />}
                 {isLoading && (
                   <div className="flex items-center gap-3 text-gray-600">
                     <div className="animate-spin rounded-full h-5 w-5 border-b-2 border-blue-600"></div>
