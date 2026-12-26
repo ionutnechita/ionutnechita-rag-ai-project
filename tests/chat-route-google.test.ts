@@ -3,6 +3,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { NextRequest } from "next/server"
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest"
+import { readAnswer } from "@/lib/answer-stream"
 import { createDataStreamParser, type DataStreamEvent } from "@/lib/data-stream"
 import { resetDatabase } from "./helpers/reset-database"
 
@@ -381,5 +382,70 @@ describe("POST /api/chat through the Google provider", () => {
       await settle()
       expect(stored(session.id)).toEqual([["user", "Salut"]])
     })
+  })
+})
+
+// The page reads the response with readAnswer. Here it reads what the route
+// really sends for what Gemini really sends, with nothing of ours replaced
+// in between.
+describe("the page's reader on the answers of POST /api/chat", () => {
+  /** Gemini's events, each sent a little after the one before, as a model writes. */
+  const paced = (...parts: unknown[]) =>
+    new Response(
+      new ReadableStream({
+        async start(controller) {
+          for (const part of parts) {
+            controller.enqueue(new TextEncoder().encode(sse(part)))
+            await new Promise((resolve) => setTimeout(resolve, 15))
+          }
+          controller.close()
+        },
+      }),
+      { status: 200, headers: { "Content-Type": "text/event-stream" } },
+    )
+
+  it("shows the answer growing piece by piece and ends with the text that was stored", async () => {
+    const session = db.createChatSession()
+    respond = () => paced(candidate("Conform "), candidate("fișierului „a.txt”, "), candidate("da.", { finishReason: "STOP" }))
+
+    const seen: string[] = []
+    const answer = await readAnswer((await ask(session.id)).body, (text) => seen.push(text))
+
+    expect(seen).toEqual(["Conform ", "Conform fișierului „a.txt”, ", "Conform fișierului „a.txt”, da."])
+    expect(answer).toEqual({ text: "Conform fișierului „a.txt”, da.", cutOff: undefined })
+    await settle()
+    expect(stored(session.id).at(-1)).toEqual(["assistant", answer.text])
+  })
+
+  it("learns that an answer was cut off", async () => {
+    const session = db.createChatSession()
+    respond = () => streamed(candidate("Prima jumătate"), candidate("", { finishReason: "MAX_TOKENS" }))
+    expect(await readAnswer((await ask(session.id)).body, () => {})).toEqual({ text: "Prima jumătate", cutOff: "length" })
+
+    respond = () => streamed(candidate("Jumătate de"))
+    expect(await readAnswer((await ask(session.id)).body, () => {})).toEqual({ text: "Jumătate de", cutOff: "interrupted" })
+  })
+
+  it("fails with the code the page has a message for", async () => {
+    const errors = vi.spyOn(console, "error").mockImplementation(() => {})
+    const session = db.createChatSession()
+    const codeOf = async () =>
+      readAnswer((await ask(session.id)).body, () => {}).then(
+        () => "answered",
+        (error: { code?: string }) => error.code,
+      )
+
+    respond = () => refused(400, "INVALID_ARGUMENT", "API key not valid. Please pass a valid API key.")
+    expect(await codeOf()).toBe("provider_error")
+
+    respond = () => paced(candidate("Încep"), { error: { code: 503, message: "The model is overloaded.", status: "UNAVAILABLE" } })
+    expect(await codeOf()).toBe("provider_error")
+
+    respond = () => streamed({ promptFeedback: { blockReason: "SAFETY" }, usageMetadata })
+    expect(await codeOf()).toBe("empty_answer")
+
+    respond = () => streamed(candidate("Doar un gând.", { thought: true }), candidate("", { finishReason: "STOP" }))
+    expect(await codeOf()).toBe("empty_answer")
+    errors.mockRestore()
   })
 })

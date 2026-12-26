@@ -13,7 +13,8 @@ import { GeminiStatus } from "@/components/gemini-status"
 import { DocumentUploadDialog } from "@/components/document-upload-dialog"
 import { DocumentSidebarList } from "@/components/document-sidebar-list"
 import { ChatSessionItem } from "@/components/chat-session-item"
-import { createDataStreamParser, type CutOffReason, type DataStreamEvent } from "@/lib/data-stream"
+import { ChatError, readAnswer } from "@/lib/answer-stream"
+import type { CutOffReason } from "@/lib/data-stream"
 import { toRequestMessages } from "@/lib/chat-history"
 
 interface ChatSession {
@@ -78,12 +79,6 @@ async function fetchDocuments(): Promise<Document[] | null> {
   } catch (error) {
     console.error("Failed to load documents:", error)
     return null
-  }
-}
-
-class ChatError extends Error {
-  constructor(readonly code?: string) {
-    super(code || "chat_error")
   }
 }
 
@@ -354,48 +349,10 @@ export default function RAGChatbot() {
         throw new ChatError(failure?.code)
       }
 
-      const reader = response.body?.getReader()
-      const decoder = new TextDecoder()
-      const parser = createDataStreamParser()
-      let assistantContent = ""
-      let cutOff: CutOffReason | undefined
-
-      const handleEvents = (events: DataStreamEvent[]) => {
-        for (const event of events) {
-          if (event.type === "error") {
-            console.error("Chat stream error:", event.message)
-            throw new ChatError("provider_error")
-          }
-
-          if (event.type === "cut-off") {
-            cutOff = event.reason
-            continue
-          }
-
-          assistantContent += event.text
-        }
-
-        if (events.length > 0) {
-          // Update the assistant message in real-time
-          setStreamingAnswers((prev) => ({ ...prev, [sessionId]: { ...assistantMessage, content: assistantContent } }))
-        }
-      }
-
-      if (reader) {
-        while (true) {
-          const { done, value } = await reader.read()
-          if (done) break
-          handleEvents(parser.push(decoder.decode(value, { stream: true })))
-        }
-        handleEvents(parser.push(decoder.decode()))
-        handleEvents(parser.flush())
-      }
-
-      // The model may end without an error and without a word, for instance
-      // when the provider blocks the question. Say so instead of showing nothing.
-      if (assistantContent.trim().length === 0) {
-        throw new ChatError("empty_answer")
-      }
+      const { text: assistantContent, cutOff } = await readAnswer(response.body, (textSoFar) => {
+        // Update the assistant message in real-time
+        setStreamingAnswers((prev) => ({ ...prev, [sessionId]: { ...assistantMessage, content: textSoFar } }))
+      })
 
       // The finished answer joins the messages of its chat, if that chat is
       // on screen; otherwise it is loaded with the chat when the user returns.
