@@ -259,6 +259,8 @@ export default function RAGChatbot() {
       })
 
       if (response.ok) {
+        // A notice kept for this chat has nowhere to be shown any more.
+        noticesRef.current.delete(sessionId)
         setChatSessions((prev) => prev.filter((s) => s.id !== sessionId))
         if (currentSessionId === sessionId) {
           const remaining = chatSessions.filter((s) => s.id !== sessionId)
