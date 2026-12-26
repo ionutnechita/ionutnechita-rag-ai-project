@@ -171,6 +171,13 @@ describe("processDocument", () => {
       const chunks = await processDocument(join(__dirname, "fixtures", "hello.pdf"), "application/pdf", "hello.pdf")
       expect(chunks[0].content).toContain("Salut din PDF")
     })
+
+    it("does not refuse every PDF when the time limit is longer than a timer can wait", async () => {
+      // Node timers hold at most 2^31-1 ms; beyond that they fire at once.
+      process.env.PDF_TIMEOUT_SECONDS = "3000000"
+      const chunks = await processDocument(join(__dirname, "fixtures", "hello.pdf"), "application/pdf", "hello.pdf")
+      expect(chunks[0].content).toContain("Salut din PDF")
+    })
   })
 
   it("rejects unsupported types", async () => {

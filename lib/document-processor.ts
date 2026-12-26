@@ -59,6 +59,7 @@ const DEFAULT_PDF_MAX_PAGES = 1000
 const DEFAULT_PDF_TIMEOUT_SECONDS = 60
 const DEFAULT_PDF_MAX_CONCURRENT = 2
 const DEFAULT_PDF_WORKER_MEMORY_MB = 512
+const MAX_TIMER_SECONDS = (2 ** 31 - 1) / 1000
 
 function positiveNumber(value: string | undefined, fallback: number): number {
   const parsed = Number(value)
@@ -72,7 +73,8 @@ export function getPdfMaxPages(): number {
 
 /** Longest a PDF may take to parse: PDF_TIMEOUT_SECONDS from the environment, 60 by default. */
 export function getPdfTimeoutSeconds(): number {
-  return positiveNumber(process.env.PDF_TIMEOUT_SECONDS, DEFAULT_PDF_TIMEOUT_SECONDS)
+  // A timer cannot wait longer than this; asked to, it fires at once.
+  return Math.min(positiveNumber(process.env.PDF_TIMEOUT_SECONDS, DEFAULT_PDF_TIMEOUT_SECONDS), MAX_TIMER_SECONDS)
 }
 
 /** How many PDFs are parsed at the same time: PDF_MAX_CONCURRENT from the environment, 2 by default. */
