@@ -282,6 +282,8 @@ export default function RAGChatbot() {
     e.preventDefault()
     if (!input.trim() || isLoading || !currentSessionId) return
 
+    // The session this question belongs to; another one may be on screen by
+    // the time the answer ends or fails.
     const sessionId = currentSessionId
 
     const userMessage: Message = {
@@ -367,15 +369,18 @@ export default function RAGChatbot() {
       // Remove the failed assistant message
       setMessages((prev) => prev.filter((msg) => msg.id !== assistantMessageId))
 
-      // Add error message
-      const errorMessage: Message = {
-        id: `error_${Date.now()}`,
-        role: "assistant",
-        content: chatErrorMessage(error),
-        createdAt: new Date().toISOString(),
-        local: true,
+      // The error belongs to the session that asked. If another session is
+      // on screen now, it must not appear there as if that chat had failed.
+      if (activeSessionIdRef.current === sessionId) {
+        const errorMessage: Message = {
+          id: `error_${Date.now()}`,
+          role: "assistant",
+          content: chatErrorMessage(error),
+          createdAt: new Date().toISOString(),
+          local: true,
+        }
+        setMessages((prev) => [...prev, errorMessage])
       }
-      setMessages((prev) => [...prev, errorMessage])
     } finally {
       setIsLoading(false)
     }
